@@ -78,9 +78,17 @@ def test_an_error_mid_print_flags_the_printer(client):
 def test_wait_estimate_counts_the_running_print_and_jobs_sent_to_the_printer(client):
     pid = _printer(status={"state": "RUNNING", "remaining_min": 30})
     jid = uuid.uuid4().hex[:8]
-    store.jobs.put(jid, {"id": jid, "name": "Next", "printer_id": pid, "phase": "ready", "stats": {"time_s": 1200}, "created": time.time(), "dims": [1, 1, 1], "filament": "PLA"})
+    store.jobs.put(jid, {"id": jid, "name": "Next", "printer_id": pid, "phase": "ready", "pooled": True, "stats": {"time_s": 1200}, "created": time.time(), "dims": [1, 1, 1], "filament": "PLA"})
     w = upkeep.wait_s(store.printers.get(pid))
     assert 30 * 60 + 1200 <= w <= 30 * 60 + 1200 * 1.5            # the estimate may add the admin-set buffer
+    draft = uuid.uuid4().hex[:8]                                   # a part sliced in the Workspace for this printer, never sent
+    store.jobs.put(draft, {"id": draft, "name": "Checked", "printer_id": pid, "phase": "ready", "draft": True, "stats": {"time_s": 1920}, "created": time.time(), "dims": [1, 1, 1], "filament": "PLA"})
+    assert upkeep.wait_s(store.printers.get(pid)) == w             # it does not hold the printer, so it adds no wait
+    store.printers.update(pid, status={"state": "IDLE"})
+    store.jobs.update(jid, phase="cancelled")
+    assert upkeep.wait_s(store.printers.get(pid)) == 0             # idle with only the Workspace slice: free now
+    store.jobs.update(jid, phase="ready")
+    store.jobs.delete(draft)
     upkeep.set_maintenance(pid, True, "", {"email": "t@x"})
     assert upkeep.wait_s(store.printers.get(pid)) is None
     store.jobs.update(jid, phase="cancelled")

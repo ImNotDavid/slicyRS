@@ -64,6 +64,7 @@ def wait_s(printer: dict[str, Any], now: float | None = None) -> float | None:
     if st.get("state") in BUSY:
         total += float(st.get("remaining_min") or 0) * 60
     for j in store.jobs.all():
-        if j.get("printer_id") == printer["id"] and j.get("phase") in HOLDING and not j.get("batch_lead"):
+        # only pool jobs hold a printer (as allocator._holds): a part sliced in the Workspace for this printer and not sent holds nothing
+        if j.get("printer_id") == printer["id"] and j.get("phase") in HOLDING and j.get("pooled") and not j.get("batch_lead"):
             total += estimate_s(j)
     return total
