@@ -33,7 +33,7 @@ Options A and B use Caddy: set `COMPOSE_PROFILES=caddy` in `.env`.
 **T) A Cloudflare Tunnel.** Cloudflare does HTTPS and no ports are opened; Caddy is not used (leave `COMPOSE_PROFILES` empty).
 The app joins the existing Docker network `shared-tunnel` (create it once with `docker network create shared-tunnel` if it does
 not exist) under the name `slicyrs`, so the cloudflared container on that network reaches it: set the tunnel's public hostname
-Service URL to `http://slicyrs:8000`. (`slicyrs_default` is a network's name, not an address.)
+Service URL to `http://slicyrs:8000`. (`slicyrs_default` is a network's name, not an address.) Adding another service behind the same tunnel: see [SHARED_TUNNEL.md](SHARED_TUNNEL.md).
 
 Set `PUBLIC_URL` to the tunnel's hostname (`https://slicer.example.org`) and `MAX_UPLOAD_MB=95`: Cloudflare refuses requests over
 100 MB on the Free and Pro plans. Printer gateways use the same `PUBLIC_URL` as `CORE_URL` (Cloudflare carries their
