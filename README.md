@@ -20,6 +20,24 @@ surfaces and bridges. Bambu Studio's CLI is used when installed (its CLI works h
 CLI crashed on the test machine (access violation at start-up) so it is only a fallback.
 Override with `ORCA_BIN` and `ORCA_PROFILES_DIR` (set both). Demo printers are seeded on first run (`SEED_DEMO=0` to disable).
 
+## Run it (Linux / macOS)
+
+```bash
+./run.sh             # serves the whole network at http://<this machine's IP>:8000
+./run.sh --local     # this machine only;  --port N, --mock, --dev-auth (password-less admin: trusted networks only)
+```
+
+Settings come from `.env` (the environment wins), but `PUBLIC_URL` is always replaced with the plain-http LAN address.
+Sign-in uses emailed codes: they go through `SMTP_HOST` if it is set, otherwise they are printed in the terminal. Only
+addresses an admin has invited can sign in, plus `ADMIN_EMAILS`.
+
+Engine: `ORCA_BIN` + `ORCA_PROFILES_DIR` if both are set in the environment; otherwise a Bambu Studio AppImage at
+`BAMBU_APPIMAGE` (default `~/.local/bin/bambu-studio.AppImage`), unpacked once into `~/.local/share/slicyrs-engine` and run
+headless through `xvfb-run` like in the Docker image (`sudo apt install xvfb`); otherwise the mock slicer, whose slices
+cannot be printed. These are not read from `.env`, which Docker also reads. Use the version the Dockerfile pins when you
+can; whichever you use, run the real-engine tests against it (see below, with `ORCA_BIN` and `ORCA_PROFILES_DIR` set to the
+`slicer` and `profiles` paths `run.sh` prints).
+
 Manual start: `cd backend; .venv\Scripts\python -m uvicorn app.main:app --port 8000`; for UI development run
 `npm run dev` in `frontend/` (port 5173, proxies `/api`).
 
