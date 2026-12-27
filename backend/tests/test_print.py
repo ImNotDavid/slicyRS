@@ -65,7 +65,7 @@ def make_link(ftps_port, state="IDLE", connected=True, starts=True, code=CODE, p
     pid = uuid.uuid4().hex[:8]
     rec = {"id": pid, "name": "Fake", "model": "P1S", "host": "127.0.0.1", "port": 8883, "ftp_port": port_override or ftps_port,
            "serial": "SN123", "access_code": crypto.seal(code), "enabled": True, "status": {"state": state}}
-    store.printers.put(pid, rec)
+    store.printers.put(pid, {**rec, "bed": {"state": "clear"}})
     link = PrinterLink(rec)
     link.client = FakeMQTT(pid, connected, starts, hms)
     return pid, link

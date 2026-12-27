@@ -4,6 +4,7 @@ import { api, type ApprovalCard, type HomeData, type QuotaPart, type QuotaStatus
 import TermsDialog from "./TermsDialog";
 import LiveProgress from "./LiveProgress";
 import { Harry } from "./Brand";
+import { poll } from "../poll";
 
 const minutes = (s: number | null) => (s == null ? "—" : s < 600 ? "under 10 min" : s < 3600 ? `about ${Math.round(s / 600) * 10} min` : `about ${Math.round(s / 1800) / 2} h`);
 
@@ -20,7 +21,7 @@ export default function HomePage({ user, go, onOpenJob }: { user: User; go: (pag
     api.home().then(setH).catch((e) => setErr(e.message)); api.myQuota().then(setQuotas).catch(() => {});
     if (user.can?.approve) api.approvals().then(setApprovals).catch(() => {});
   };
-  useEffect(() => { load(); const t = setInterval(load, 10000); return () => clearInterval(t); }, []);
+  useEffect(() => poll(load, 10000), []);   // eslint-disable-line react-hooks/exhaustive-deps
   if (err) return <p className="form-error">{err}</p>;
   if (!h) return <p className="muted">Loading…</p>;
   const isAdmin = user.role === "admin";
@@ -47,9 +48,9 @@ export default function HomePage({ user, go, onOpenJob }: { user: User; go: (pag
       </button>
 
       <section className="stats-strip" aria-label="The print pool">
-        <div className="stat"><span className="lbl">Printers free now</span><b>{h.pool.printers_free} of {h.pool.printers}</b><span>{h.pool.printers_out ? `${h.pool.printers_out} out of service` : "all in service"}</span></div>
+        <div className="stat"><span className="lbl">Printers free now</span><b>{h.pool.printers_free} of {h.pool.printers}</b><span>{[h.pool.plates_to_check && `${h.pool.plates_to_check} waiting for a plate check`, h.pool.printers_out && `${h.pool.printers_out} out of service`].filter(Boolean).join(", ") || "all in service"}</span></div>
         <div className="stat"><span className="lbl">Jobs waiting</span><b>{h.pool.jobs_waiting}</b><span>in the pool</span></div>
-        <div className="stat"><span className="lbl">Wait for a 1 h print</span><b className="small">{h.pool.typical_wait_s === 0 ? "none" : minutes(h.pool.typical_wait_s)}</b><span>{h.pool.typical_wait_s === 0 ? "a printer is free now" : "before it starts, roughly"}</span></div>
+        <div className="stat"><span className="lbl">Wait for a 1 h print</span><b className="small">{h.pool.typical_wait_s === 0 ? "none" : h.pool.typical_wait_s == null ? "not known" : minutes(h.pool.typical_wait_s)}</b><span>{h.pool.typical_wait_s === 0 ? "a printer is free now" : h.pool.typical_wait_s == null ? (h.pool.plates_to_check ? "starts once a plate is checked" : "no printer is in service") : "before it starts, roughly"}</span></div>
       </section>
 
       <div className="home-grid">
@@ -57,7 +58,7 @@ export default function HomePage({ user, go, onOpenJob }: { user: User; go: (pag
           <div className="card-head"><h3>My jobs</h3><button className="chip" onClick={() => go("jobs")}>All my jobs</button></div>
           {nothing && <div className="empty-state small-empty"><Harry height={40} /><p>Nothing on the go. <button className="job-link" onClick={() => go("workspace")}>Start in the Workspace</button>.</p></div>}
           {h.mine.to_collect.map((j) => (
-            <button key={j.id} className="home-row collect" onClick={() => onOpenJob(j.id)}><span className="tg tg-y">Collect</span><b>{j.name}</b><span className="muted">{j.printer_name}: collect it and confirm the plate is clear</span></button>
+            <button key={j.id} className="home-row collect" onClick={() => onOpenJob(j.id)}><span className="tg tg-y">{j.phase === "failed" ? "Failed" : "Collect"}</span><b>{j.name}</b><span className="muted">{j.printer_name}: {j.phase === "failed" ? "take it off the plate, then confirm it is empty" : "collect it, then confirm the plate is empty"}</span></button>
           ))}
           {h.mine.printing.map((j) => (
             <button key={j.id} className="home-row" onClick={() => onOpenJob(j.id)}><span className="tg">Printing</span><b>{j.name}</b>
@@ -102,7 +103,8 @@ export default function HomePage({ user, go, onOpenJob }: { user: User; go: (pag
             <div className="card-head"><h3>Fleet <span className="staff-tag">Staff</span></h3><button className="chip" onClick={() => go("queue")}>Queue</button></div>
             <div className="fleet-states">{Object.entries(h.fleet.by_state).map(([k, n]) => <span key={k} className="tg">{k.toLowerCase()} {n}</span>)}</div>
             {h.fleet.needs_attention.map((p) => <button key={p.id} className="home-row collect" onClick={() => go("fleet")}><span className="tg tg-y">Attention</span><b>{p.name}</b><span className="muted">{p.why}</span></button>)}
-            {h.fleet.plates_to_clear.map((p) => <button key={p.id} className="home-row" onClick={() => go("fleet")}><span className="tg">Plate</span><b>{p.name}</b><span className="muted">waiting to be cleared</span></button>)}
+            {h.fleet.plates_to_clear.length > 0 && <button className="home-row collect" onClick={() => go("fleet")}><span className="tg tg-y">Plates</span>
+              <b>{h.fleet.plates_to_clear.length === 1 ? "1 plate to check" : `${h.fleet.plates_to_clear.length} plates to check`}</b><span className="muted">{h.fleet.plates_to_clear.map((p) => p.name).join(", ")}: nothing starts there until someone confirms the plate is empty</span></button>}
             {h.fleet.maintenance.map((p) => <button key={p.id} className="home-row quiet" onClick={() => go("fleet")}><span className="tg">Maintenance</span><b>{p.name}</b><span className="muted">{p.note}</span></button>)}
             {(h.fleet.flags ?? []).map((f, i) => <button key={i} className="home-row collect" onClick={() => go("fleet")}><span className="tg tg-y">Pattern</span><b>{f.what}</b><span className="muted">{f.text}</span></button>)}
             {h.fleet.at_risk > 0 && <p className="muted small-text">{h.fleet.at_risk} job{h.fleet.at_risk > 1 ? "s" : ""} may miss the pickup time.</p>}

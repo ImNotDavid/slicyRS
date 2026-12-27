@@ -98,6 +98,8 @@ def job_page(job_id: str, user: dict = User):
         "live": live_progress(job),         # percent, time left, layer and temperatures while it prints (2.1)
         "photo": f"/api/jobs/{job['id']}/photo.jpg?t={int(lead.get('photo_at') or 0)}" if _photo_path(lead) else None,   # 2.7
         "camera": bool(printer and _has_camera(printer)),
+        "can_print": permissions.can(user, "print.direct", job),
+        "is_staff_plate": bool(printer and permissions.can(user, "plate.mark_occupied", printer["id"])),
         "timelapse": (f"/api/jobs/{job['id']}/timelapse" if _timelapse_path(lead) else None),
         "timelapse_type": (lead.get("timelapse_file") or "").rsplit(".", 1)[-1] or None,
         "timelapse_wanted": bool(job.get("timelapse") or lead.get("timelapse_wanted")),
@@ -138,7 +140,7 @@ def job_thumbnail(job_id: str, user: dict = User):
     job = _viewable_job(job_id, user)
     if job.get("batch_lead"):
         job = store.jobs.get(job["batch_lead"]) or job      # a part on a shared plate shows the whole plate
-    if job.get("files_deleted_at") or not files.exists(JOBS, job["id"]):
+    if not files.exists(JOBS, job["id"]) or (job.get("files_deleted_at") and not files.has(JOBS, job["id"], THUMB)):
         raise HTTPException(404, "No picture: the job's files were removed")
     path = files.path(JOBS, job["id"], THUMB)
     with _thumb_lock:
@@ -155,7 +157,7 @@ def job_thumbnail(job_id: str, user: dict = User):
 
 def _photo_path(job: dict[str, Any]):
     from ..camera import PHOTO
-    if job.get("files_deleted_at") or not job.get("photo_at") or not files.exists(JOBS, job["id"]):
+    if not job.get("photo_at") or not files.exists(JOBS, job["id"]):
         return None
     p = files.path(JOBS, job["id"], PHOTO)
     return p if p.exists() else None

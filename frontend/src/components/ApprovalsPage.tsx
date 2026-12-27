@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type ApprovalCard } from "../api";
 import { fmtTime } from "../format";
+import { poll } from "../poll";
 import { Harry } from "./Brand";
 
 const when = (t: number | null) => (t ? new Date(t * 1000).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
@@ -13,7 +14,7 @@ export default function ApprovalsPage({ onOpenJob }: { onOpenJob: (id: string) =
   const [rejecting, setRejecting] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const load = useCallback(() => api.approvals().then(setCards).catch((e) => setErr(e.message)), []);
-  useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+  useEffect(() => poll(load, 15000), [load]);
   const act = async (fn: () => Promise<unknown>, ok: string) => {
     setErr(""); setMsg("");
     try { await fn(); setMsg(ok); setRejecting(null); setNote(""); load(); } catch (e) { setErr((e as Error).message); }

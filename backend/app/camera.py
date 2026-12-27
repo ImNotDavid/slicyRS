@@ -25,6 +25,11 @@ def supported(printer: dict[str, Any]) -> bool:
     return printer.get("model") in SUPPORTED_MODELS
 
 
+def timelapse_supported(printer: dict[str, Any]) -> bool:
+    """Timelapses are offered for the same models until they have been tried on another one (roadmap 2.8, 2.12b)."""
+    return printer.get("model") in SUPPORTED_MODELS
+
+
 def login_packet(access_code: str, username: str = "bblp") -> bytes:
     return struct.pack("<IIII", 0x40, 0x3000, 0, 0) + username.encode().ljust(32, b"\0") + access_code.encode().ljust(32, b"\0")
 

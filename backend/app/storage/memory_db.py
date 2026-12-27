@@ -25,6 +25,21 @@ class MemoryCollection:
             v = self._d.get(key)
         return json.loads(v) if v is not None else None
 
+    def find(self, *, newest: str | None = None, limit: int | None = None, text: tuple[str, tuple[str, ...]] | None = None,
+             **where: Any) -> list[dict[str, Any]]:
+        def ok(d: dict[str, Any]) -> bool:
+            for k, v in where.items():
+                if (d.get(k) not in v) if isinstance(v, (list, tuple, set, frozenset)) else (d.get(k) != v):
+                    return False
+            return not text or any(text[0].lower() in str(d.get(f) or "").lower() for f in text[1])
+        out = [d for d in self.all() if ok(d)]
+        if newest:
+            out.sort(key=lambda d: d.get(newest) or 0, reverse=True)
+        return out[:limit] if limit is not None else out
+
+    def max(self, field: str, **where: Any) -> Any:
+        return max((d[field] for d in self.find(**where) if d.get(field) is not None), default=None)
+
     def put(self, key: str, value: dict[str, Any]) -> dict[str, Any]:
         with self.db.lock:
             self._d[key] = json.dumps(value)          # stored as JSON text, like every other backend: callers get copies

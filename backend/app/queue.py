@@ -33,7 +33,7 @@ def lane_of(job: dict[str, Any]) -> str:
 
 
 def lane_jobs(lane: str) -> list[dict[str, Any]]:
-    return sorted((j for j in store.jobs.all() if j.get("phase") == "pooled" and lane_of(j) == lane), key=sort_key)
+    return sorted((j for j in store.jobs.find(phase="pooled") if lane_of(j) == lane), key=sort_key)
 
 
 def fits(job: dict[str, Any], printer: dict[str, Any]) -> str | None:
@@ -74,8 +74,8 @@ def move(job_id: str, lane: str, index: int, user: dict[str, Any]) -> dict[str, 
 
 def reset(user: dict[str, Any]) -> int:
     n = 0
-    for j in store.jobs.all():
-        if j.get("phase") == "pooled" and (j.get("queue_rank") is not None or j.get("pinned_printer")):
+    for j in store.jobs.find(phase="pooled"):
+        if (j.get("queue_rank") is not None or j.get("pinned_printer")):
             store.jobs.update(j["id"], queue_rank=None, pinned_printer=None)
             n += 1
     from .auth import audit
@@ -99,7 +99,7 @@ def board(user: dict[str, Any] | None = None) -> dict[str, Any]:
     from .forecast import estimate_s
     from .routes.common import live_progress
     printers = [p for p in store.printers.all() if p.get("enabled", True)]
-    jobs = store.jobs.all()
+    jobs = store.jobs.find(phase=["assigned", "slicing", "ready", "printing"])
     from . import groups as G
     allowed = G.groups_with(user, "queue") if user else None
     ok = (lambda j: True) if allowed is None else (lambda j: G.job_group(j) in allowed)

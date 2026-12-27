@@ -2,7 +2,7 @@
 import time
 import uuid
 
-from app import store
+from app import bedstate, store
 from conftest import make_user
 from test_pipeline import pooled_job
 
@@ -15,7 +15,10 @@ def test_member_home_has_my_jobs_pool_and_notices_but_no_fleet(client, fleet):
     h = c.get("/api/home").json()
     assert [w["id"] for w in h["mine"]["waiting"]] == [jid] and "fleet" not in h
     assert h["pool"]["jobs_waiting"] >= 2 and h["pool"]["printers"] == 4
-    assert h["pool"]["typical_wait_s"] is not None
+    # idle printers whose plates nobody has checked are not "free now": no wait is promised, and the page can say why
+    assert h["pool"]["printers_free"] == 0 and h["pool"]["typical_wait_s"] is None and h["pool"]["plates_to_check"] == 4
+    bedstate.set_state(fleet["p1s"], "clear", "manual")
+    assert c.get("/api/home").json()["pool"]["typical_wait_s"] is not None
     for j in (jid, other):
         store.jobs.update(j, phase="cancelled")
 

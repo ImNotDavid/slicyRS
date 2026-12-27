@@ -243,3 +243,16 @@ Frontend typecheck: `cd frontend && npx tsc --noEmit`. **This was not run after 
 - P2S: `catalog.PRINTER_MODELS["P2S"]`; `profiles.OWN_PROFILES` makes `process_name` use the family's own profile by layer height, else the nearest (below first). `slicer._write_settings` now always sets the preset's layer height (unless overridden), so a nearby profile prints at the right height. `plate_compat.STATIC_EXCEPTIONS` has P2S on the Engineering Plate.
 - Loaded filament: `bambulan` reports the external spool as `status.spool` (slot `EXTERNAL_SLOT` 254) next to `status.ams`; `assign.trays()` / `loaded_slot()` match material and colour; `filament.loaded()` builds the list for `GET /api/filament/loaded`. `assign.evaluate(..., colour)` blocks printers without the colour unless `assume_available` (forecast and queue line-ups treat it as something to wait for). `printing.start` sends `slot=` to `send_print` (local and gateway). The Workspace keeps `colour` and sends it with Submit; colour names come from `frontend/src/colours.ts`.
 
+## Usability fixes (2026-12-27)
+
+From a usability audit. Covered by `backend/tests/test_usability.py`; checked in a browser with simulated P2S printers and the real slicer, **not yet on real printers**.
+
+- **Speed.** Collections have `find(field=value, newest=, limit=, text=)` and `max()`; SQLite indexes the fields in `sqlite_db.INDEXES`. Anything polled must use these, never `store.jobs.all()`. `/api/jobs` returns the newest `limit` jobs plus open ones, with `X-More`; `q` searches the whole history.
+- **Colour** is part of a slice and of `/api/assign`; `POST /api/jobs/{id}/colour` changes it while a job waits. `colours.py` and `frontend/src/colours.ts` hold the same names.
+- **Direct prints** need `print.direct` (the queue right) and a plate confirmed clear.
+- **Plate checks.** Owners confirm only `bed_empty`. `ready: true` also marks the printer ready (staff). After a restart operators get one email (at most every 6 h).
+- **Waiting text** (`allocator.waiting_reason`) is one sentence and never names another person's job.
+- **Workspace.** The plate is kept in the browser (`draft.ts`); the review step slices by itself; supports go on by themselves above `SUPPORT_AT` percent overhang; a sent plate is cleared. Submitting reuses the review slice's numbers when nothing changed.
+- **Pop-ups** use `components/Modal.tsx`; **polling** uses `poll.ts`, which stops while the tab is hidden.
+- **Timelapse** is offered only on `camera.SUPPORTED_MODELS`; add the P2S there once it has been tried.
+- `thumb.png` and the plate photo survive the 30-day clean-up.

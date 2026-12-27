@@ -1,4 +1,5 @@
 """Uploaded models: upload, orientation, preview and printer assignment."""
+import hashlib
 import tempfile
 import time
 import uuid
@@ -9,7 +10,7 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from .. import assign, meshcheck, meshio, multipart, orient, retention, slicer, store, upkeep
+from .. import assign, bedstate, meshcheck, meshio, multipart, orient, retention, slicer, store, upkeep
 from ..catalog import DEFAULT_NOZZLE, FILAMENTS, PRINTER_MODELS, PROCESS_PRESETS
 from ..config import MAX_UPLOAD_MB
 from ..storage import MODELS, files
@@ -28,6 +29,13 @@ async def upload_model(file: UploadFile = File(...), user: dict = User):
     data = await file.read()
     if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
         raise HTTPException(413, f"File larger than {MAX_UPLOAD_MB} MB")
+    digest = hashlib.sha256(ext.encode() + data).hexdigest()
+    same = next((m for m in store.models.find(owner_id=user["id"], sha256=digest) if not m.get("deleted") and not m.get("files_deleted_at")
+                 and m.get("name") == file.filename and files.exists(MODELS, m["id"])), None)
+    if same:                                   # the very same file again: use the part they already have instead of a second copy
+        store.models.update(same["id"], last_used=time.time())
+        mesh = meshio.load_mesh(files.path(MODELS, same["id"], f"source{ext}"))
+        return {"id": same["id"], "name": same["name"], "dims": meshio.dims(mesh), "triangles": int(len(mesh.faces)), "checks": meshcheck.report(mesh)}
     model_id = uuid.uuid4().hex[:12]
     files.create(MODELS, model_id)
     files.write_bytes(MODELS, model_id, f"source{ext}", data)
@@ -39,7 +47,7 @@ async def upload_model(file: UploadFile = File(...), user: dict = User):
         raise HTTPException(400, f"Could not read model: {e}")
     meshio.export_stl(mesh, files.path(MODELS, model_id, "preview.stl"))
     files.publish(MODELS, model_id)
-    store.models.put(model_id, {"id": model_id, "owner_id": user["id"], "name": file.filename, "created": time.time(), "dims": meshio.dims(mesh)})
+    store.models.put(model_id, {"id": model_id, "owner_id": user["id"], "name": file.filename, "created": time.time(), "sha256": digest, "dims": meshio.dims(mesh)})
     return {"id": model_id, "name": file.filename, "dims": meshio.dims(mesh),
             "triangles": int(len(mesh.faces)), "checks": meshcheck.report(mesh)}
 
@@ -107,6 +115,7 @@ def plate_of(body: Any) -> list[PartIn] | None:
 class AssignIn(TransformIn):
     model_id: str | None = None
     filament: str
+    colour: str | None = Field(None, max_length=40)          # the loaded colour the person chose; None or "any" = any
     nozzle_mm: float = Field(DEFAULT_NOZZLE, gt=0, le=2)     # the nozzle size the job will need (its process preset decides)
 
 
@@ -127,16 +136,17 @@ def assign_printer(body: AssignIn, user: dict = User):
     parts = plate_of(body)
     if parts is None:
         size = meshio.dims(_transformed(body.model_id, body.rotation, body.scale, user))
-        ranked = assign.rank(_fleet(user), size, body.filament, body.nozzle_mm, tuple(body.position))
+        ranked = assign.rank(_fleet(user), size, body.filament, body.nozzle_mm, tuple(body.position), (body.colour or '').lower() or None)
     else:
         instances = plate_instances(parts, user)
         size, centre = multipart.envelope(instances)
-        ranked = assign.rank(_fleet(user), size, body.filament, body.nozzle_mm, centre)
+        ranked = assign.rank(_fleet(user), size, body.filament, body.nozzle_mm, centre, (body.colour or '').lower() or None)
         _annotate_overflow(ranked, instances)
     best = ranked[0] if ranked and ranked[0].eligible else None
-    waits = {p["id"]: upkeep.wait_s(p) for p in store.printers.all()}      # 2.5: how long until each could start this
+    printers = {p["id"]: p for p in store.printers.all()}
+    waits = {pid: upkeep.wait_s(p) for pid, p in printers.items()}      # 2.5: how long until each could start this
     return {"dims": size, "chosen": best.printer_id if best else None,
-            "candidates": [{**c.asdict(), "wait_s": waits.get(c.printer_id)} for c in ranked]}
+            "candidates": [{**c.asdict(), "wait_s": waits.get(c.printer_id), "bed": bedstate.get(printers[c.printer_id])["state"]} for c in ranked]}
 
 
 class ArrangeIn(BaseModel):

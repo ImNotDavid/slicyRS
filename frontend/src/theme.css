@@ -39,8 +39,8 @@
 
 :root:not([data-theme="light"]) { }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) { --brand-primary: #0084ff; --brand-primary-contrast: #000000; --brand-primary-soft: #06224a; --surface: #0d0d0d; --surface-2: #1a1a1a; --border: #3a3a3a; --text: #ffffff; --text-muted: #a8a8a8; --viewport-bg: #000000; }
+  :root:not([data-theme="light"]) { --brand-primary: #0084ff; --brand-primary-contrast: #000000; --brand-primary-soft: #041530; --surface: #0d0d0d; --surface-2: #1a1a1a; --border: #3a3a3a; --text: #ffffff; --text-muted: #a8a8a8; --viewport-bg: #000000; }
 }
-:root[data-theme="dark"] { --brand-primary: #0084ff; --brand-primary-contrast: #000000; --brand-primary-soft: #06224a; --surface: #0d0d0d; --surface-2: #1a1a1a; --border: #3a3a3a; --text: #ffffff; --text-muted: #a8a8a8; --viewport-bg: #000000; color-scheme: dark; }
+:root[data-theme="dark"] { --brand-primary: #0084ff; --brand-primary-contrast: #000000; --brand-primary-soft: #041530; --surface: #0d0d0d; --surface-2: #1a1a1a; --border: #3a3a3a; --text: #ffffff; --text-muted: #a8a8a8; --viewport-bg: #000000; color-scheme: dark; }
 @font-face { font-family: "London Underground"; src: url("/fonts/london-underground/regular.ttf") format("truetype"); font-weight: 400; font-display: swap; }
 @font-face { font-family: "London Underground"; src: url("/fonts/london-underground/bold.ttf") format("truetype"); font-weight: 700; font-display: swap; }

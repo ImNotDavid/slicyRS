@@ -100,7 +100,8 @@ def _run(jobs: list[tuple]) -> None:
 
 
 def emit(kind: str, subject: str, body: str, *, owners: list[str] | None = None, operator_body: str | None = None,
-         link: str | None = None, job: dict[str, Any] | None = None, skip: str | None = None, staff: list[str] | None = None) -> int:
+         link: str | None = None, job: dict[str, Any] | None = None, skip: str | None = None, staff: list[str] | None = None,
+         operator_link: str | None = None) -> int:
     """Send an event. `owners` are email addresses of the people it is about; operators are told too when the event is one they
     follow (with `operator_body` if given, a shorter text). `skip` is the email of the person who caused the event (for example
     by pausing from the web): they are not told about their own action. `staff` limits the operators told to those user ids
@@ -109,6 +110,7 @@ def emit(kind: str, subject: str, body: str, *, owners: list[str] | None = None,
         raise ValueError(f"Unknown notification event {kind}")
     url = f"{config.PUBLIC_URL}{link}" if link else None
     tail = f"\n\n{url}" if url else ""
+    op_tail = f"\n\n{config.PUBLIC_URL}{operator_link}" if operator_link else tail      # staff pages are not open to owners
     queued: list[tuple] = []
     told: set[str] = set()
     if skip and (me := next((u for u in store.users.all() if skip in u.get("emails", [u["email"]])), None)):
@@ -124,10 +126,10 @@ def emit(kind: str, subject: str, body: str, *, owners: list[str] | None = None,
             if staff is not None and u["id"] not in staff:
                 continue
             if u.get("active", True) and (staff is not None or permissions.is_operator(u)) and u["id"] not in told and wants(u, kind, True):
-                queued.append((_email, (kind, u["email"], subject, (operator_body or body) + tail)))
+                queued.append((_email, (kind, u["email"], subject, (operator_body or body) + op_tail)))
     for ch in store.channels.all():
         if ch.get("enabled", True) and kind in (ch.get("events") or []):
-            queued.append((_discord, (kind, ch, subject, (operator_body or body) + tail)))
+            queued.append((_discord, (kind, ch, subject, (operator_body or body) + op_tail)))
     if queued and os.environ.get("NOTIFY_SYNC") == "1":   # tests want the deliveries before the next assertion
         _run(queued)
     elif queued:

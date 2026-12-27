@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { X } from "lucide-react";
+import Modal from "./Modal";
 import { api, type TermsDoc } from "../api";
 
 /** Terms and safety rules (3.6): read and accept before the first print, and again after an admin changes them. */
@@ -17,10 +17,7 @@ export default function TermsDialog({ onAccepted, onClose }: { onAccepted: () =>
     setBusy(false);
   };
   return (
-    <div className="modal-back" onClick={onClose}>
-      <div className="modal" role="dialog" aria-label="Terms and safety rules" onClick={(e) => e.stopPropagation()}>
-        <header><h3>Terms and safety rules</h3><button className="icon" onClick={onClose} aria-label="Close"><X size={18} /></button></header>
-        <div className="modal-body">
+    <Modal title="Terms and safety rules" onClose={onClose}>
           {!terms && !err && <p className="muted">Loading…</p>}
           {terms && <>
             <p className="muted">{again ? "The rules have changed since you last accepted them. Please read them again before your next print." : "Please read these before your first print."}</p>
@@ -32,8 +29,6 @@ export default function TermsDialog({ onAccepted, onClose }: { onAccepted: () =>
             <button className="btn primary" disabled={!terms || !ticked || busy} onClick={accept}>Accept</button>
             <button className="btn" onClick={onClose}>Not now</button>
           </div>
-        </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

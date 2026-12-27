@@ -65,6 +65,20 @@ def _job_reference_time(j: dict[str, Any]) -> float:
     return max(j.get("created", 0), j.get("started_at") or 0)
 
 
+KEEP = ("thumb.png", "plate_photo.jpg")       # small pictures: what makes an old job recognisable years later
+
+
+def _remove_job_files(job_id: str) -> None:
+    """Delete a job's files but keep its small pictures (a few kB each, against megabytes of G-code and video)."""
+    kept = {n: files.read_bytes(JOBS, job_id, n) for n in KEEP if files.has(JOBS, job_id, n)} if files.exists(JOBS, job_id) else {}
+    files.remove(JOBS, job_id)
+    if kept:
+        files.create(JOBS, job_id)
+        for n, data in kept.items():
+            files.write_bytes(JOBS, job_id, n, data)
+        files.publish(JOBS, job_id)
+
+
 def run(now: float | None = None, dry_run: bool = False) -> dict[str, Any]:
     """Delete expired files. Returns what was (or, for a dry run, would be) removed. Never touches records or running work."""
     now = now or time.time()
@@ -86,7 +100,7 @@ def run(now: float | None = None, dry_run: bool = False) -> dict[str, Any]:
                 continue
             size = files.size(JOBS, j["id"])
             if not dry_run:
-                files.remove(JOBS, j["id"])
+                _remove_job_files(j["id"])
                 store.jobs.update(j["id"], files_deleted_at=now, files_deleted_bytes=size)
             report["jobs_cleaned"] += 1
             report["bytes_freed"] += size

@@ -50,7 +50,7 @@ def _quota_view(uid: str, gid: str) -> dict[str, Any] | None:
 def _member_view(u: dict[str, Any], gid: str) -> dict[str, Any]:
     m = next((m for m in G.memberships(u) if m["group_id"] == gid), None)
     r = G.role(m["role_id"]) if m else None
-    jobs = sum(1 for j in store.jobs.all() if j.get("owner_id") == u["id"] and G.job_group(j) == gid and not j.get("draft"))
+    jobs = sum(1 for j in store.jobs.find(owner_id=u["id"]) if G.job_group(j) == gid and not j.get("draft"))
     return {"id": u["id"], "email": u["email"], "name": u.get("name") or u["email"], "role_id": r["id"] if r else None,
             "role": "Admin" if G.is_admin(u) else (r or {}).get("name"), "admin": G.is_admin(u), "active": u.get("active", True),
             "invited": not u.get("last_login"), "jobs": jobs, "last_login": u.get("last_login"), "quota": _quota_view(u["id"], gid)}
@@ -75,7 +75,7 @@ def managed_groups(user: dict = User):
         printers = [p["name"] for p in store.printers.all() if gid in (p.get("groups") or [])]
         out.append({"id": gid, "name": g["name"], "default": bool(g.get("default")), "members": _members(gid), "only_printers": printers,
                     "roles": [{"id": r["id"], "name": r["name"]} for r in _assignable(user, gid)],
-                    "waiting": sum(1 for j in store.jobs.all() if j.get("phase") == "pooled" and G.job_group(j) == gid)})
+                    "waiting": sum(1 for j in store.jobs.find(phase="pooled") if G.job_group(j) == gid)})
     return out
 
 
@@ -295,9 +295,8 @@ def delete_group(gid: str, admin: dict = Depends(require_admin)):
     for p in store.printers.all():
         if gid in (p.get("groups") or []):
             store.printers.update(p["id"], groups=[x for x in p["groups"] if x != gid])
-    for j in store.jobs.all():                       # jobs stay; they count against the default group from now on
-        if j.get("group_id") == gid:
-            store.jobs.update(j["id"], group_id=None)
+    for j in store.jobs.find(group_id=gid):           # jobs stay; they count against the default group from now on
+        store.jobs.update(j["id"], group_id=None)
     store.groups.delete(gid)
     audit(admin, "group_delete", g["name"])
     return {"ok": True}

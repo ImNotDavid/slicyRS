@@ -24,7 +24,8 @@ type Props = {
   fitSignal: number;
   pickFace?: boolean;                                        // hover highlights the flat face under the cursor; a click picks it
   onPickFace?: (normal: [number, number, number]) => void;  // outward normal of the picked face, in the model's own frame
-  overhangAngle?: number | null;                             // highlight faces that need support at this threshold angle; null = off
+  overhangAngle?: number | null;                             // work out which faces need support at this threshold angle; null = off
+  showOverhang?: boolean;                                    // and draw them in red
   onOverhang?: (percent: number | null) => void;             // share of the surface highlighted
   hiddenFeatures?: string[];                                 // G-code feature types switched off in the legend
   showTravel?: boolean;                                      // draw non-printing moves
@@ -199,6 +200,8 @@ function ViewportGL(p: Props) {
     const m = three.current?.model;
     if (p.overhangAngle == null || !m) { onOverhangRef.current?.(null); return; }
     const r = overhangTriangles(m.geometry.getAttribute("position").array, selTransform.rotation, selTransform.scale, p.overhangAngle);
+    onOverhangRef.current?.(r.percent);
+    if (!p.showOverhang) return;
     const src = m.geometry.getAttribute("position").array as Float32Array;
     const out = new Float32Array(r.triangles.length * 9);
     r.triangles.forEach((tri, i) => out.set(src.subarray(tri * 9, tri * 9 + 9), i * 9));
@@ -207,9 +210,8 @@ function ViewportGL(p: Props) {
     const overlay = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0xe53935, transparent: true, opacity: 0.85, side: THREE.DoubleSide,
       polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
     m.add(overlay);
-    onOverhangRef.current?.(r.percent);
     return () => { m.remove(overlay); g.dispose(); };
-  }, [p.overhangAngle, selTransform.rotation[0], selTransform.rotation[1], selTransform.rotation[2], selTransform.scale, p.selectedUid, loaded]);
+  }, [p.overhangAngle, p.showOverhang, selTransform.rotation[0], selTransform.rotation[1], selTransform.rotation[2], selTransform.scale, p.selectedUid, loaded]);
 
   // click a part to select it; in Move mode, drag any part (it stops at its neighbours and at the plate's edge)
   useEffect(() => {

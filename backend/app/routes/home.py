@@ -19,12 +19,13 @@ TYPICAL = {"id": "_typical", "dims": [60, 60, 30], "filament": "PLA", "preset": 
 
 
 def _mine(user: dict[str, Any]) -> dict[str, Any]:
-    jobs = [_with_plate_flag(j) for j in store.jobs.all() if j.get("owner_id") == user["id"] and not j.get("draft")]
+    on_plates = bedstate.on_plates()
+    jobs = [_with_plate_flag(j, on_plates) for j in store.jobs.find(owner_id=user["id"]) if not j.get("draft")]
     printing = [{"id": j["id"], "name": j["name"], "printer_name": j.get("printer_name"), "live": live_progress(j)}
                 for j in jobs if j.get("phase") == "printing"]
     waiting = [{"id": j["id"], "name": j["name"], "waiting_for": j.get("waiting_for"), "phase": j.get("phase")}
                for j in jobs if j.get("phase") in ACTIVE and j.get("phase") != "printing"]
-    collect = [{"id": j["id"], "name": j["name"], "printer_name": j.get("printer_name")} for j in jobs if j.get("plate_to_clear")]
+    collect = [{"id": j["id"], "name": j["name"], "printer_name": j.get("printer_name"), "phase": j.get("phase")} for j in jobs if j.get("plate_to_clear")]
     recent = sorted((j for j in jobs if j.get("phase") in ("printed", "failed", "unknown") and not j.get("plate_to_clear")),
                     key=lambda j: -(j.get("phase_at") or j.get("created") or 0))[:4]
     return {"printing": printing, "waiting": waiting, "to_collect": collect,
@@ -35,12 +36,21 @@ def _pool() -> dict[str, Any]:
     printers = [p for p in store.printers.all() if p.get("enabled", True)]
     from .. import allocator
     free = len([p for p in allocator.free_printers() if p.get("enabled", True)])   # idle, plate confirmed clear, in service
-    waiting = sum(1 for j in store.jobs.all() if j.get("phase") == "pooled")
+    waiting = len(store.jobs.find(phase="pooled"))
     f = forecast.predict(TYPICAL)
     # the wait is until a printer could start it: the estimate's safety buffer and cooling margin belong to the print, not the wait
     typical_wait = 0.0 if free and not waiting else (max(0.0, f["earliest_start"] - time.time()) if f.get("feasible") else None)
+    unchecked = _unchecked(printers)
+    if not free and f.get("plate_check"):          # idle printers, but none may start until someone looks at its plate
+        typical_wait = None
     return {"jobs_waiting": waiting, "printers": len(printers), "printers_free": free, "typical_wait_s": typical_wait,
-            "printers_out": sum(1 for p in printers if upkeep.unavailable(p))}
+            "printers_out": sum(1 for p in printers if upkeep.unavailable(p)), "plates_to_check": len(unchecked)}
+
+
+def _unchecked(printers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Printers that are idle but cannot start anything until someone confirms the plate is empty (after a print, or a restart)."""
+    return [p for p in printers if bedstate.get(p)["state"] != "clear" and not upkeep.unavailable(p)
+            and (p.get("status") or {}).get("state", "OFFLINE") not in (*bedstate.BUSY, "OFFLINE")]
 
 
 def _fleet() -> dict[str, Any]:
@@ -53,9 +63,8 @@ def _fleet() -> dict[str, Any]:
             "needs_attention": [{"id": p["id"], "name": p["name"], "why": upkeep.unavailable(p)} for p in printers if p.get("attention")],
             "maintenance": [{"id": p["id"], "name": p["name"], "note": (p.get("maintenance") or {}).get("note")} for p in printers
                             if (p.get("maintenance") or {}).get("on")],
-            "plates_to_clear": [{"id": p["id"], "name": p["name"]} for p in printers if bedstate.get(p).get("state") == "occupied"
-                                and (p.get("status") or {}).get("state") not in bedstate.BUSY],
-            "at_risk": sum(1 for j in store.jobs.all() if j.get("at_risk") and j.get("phase") in ACTIVE)}
+            "plates_to_clear": [{"id": p["id"], "name": p["name"], "state": bedstate.get(p)["state"]} for p in _unchecked(printers)],
+            "at_risk": sum(1 for j in store.jobs.find(phase=list(ACTIVE)) if j.get("at_risk"))}
 
 
 def _notices() -> list[dict[str, Any]]:

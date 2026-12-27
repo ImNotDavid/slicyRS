@@ -12,6 +12,7 @@ import MyGroupsPage from "./components/MyGroupsPage";
 import AccountGroups from "./components/AccountGroups";
 import ApprovalsPage from "./components/ApprovalsPage";
 import App from "./App";
+import { poll } from "./poll";
 import FleetModal from "./components/FleetModal";
 import { Harry, Lettermark } from "./components/Brand";
 import NotifyPrefs from "./components/NotifyPrefs";
@@ -32,7 +33,8 @@ const allowed = (p: Page, can: UserCan) => (p === "admin" || p === "dashboard" ?
 // routes: #/workspace, #/jobs, #/jobs/<id>, #/all-jobs, #/fleet, #/admin
 const readRoute = (can: UserCan): { page: Page; jobId: string | null } => {
   const [head, id] = window.location.hash.replace(/^#\/?/, "").split("/");
-  if (head === "jobs" && id) return { page: "job", jobId: id };
+  if ((head === "jobs" || head === "job") && id)      // "job" was used in older emails
+    return { page: "job", jobId: id };
   const p = (Object.keys(HASH) as Page[]).find((k) => HASH[k] === head && k !== "job");
   return { page: p && allowed(p, can) ? p : "home", jobId: null };     // owner decision (2.18): everyone lands on Home
 };
@@ -71,9 +73,7 @@ export default function Shell({ user, onSignOut, onUserChanged }: { user: User; 
     if ((page === "admin" || page === "job" || page === "jobs" || page === "alljobs") && !catalog) api.catalog().then(setCatalog).catch(() => {});
     if ((page === "filament") && !catalog) api.catalog().then(setCatalog).catch(() => {});
     if (page !== "fleet" && page !== "admin" && page !== "filament") return;
-    refreshPrinters();
-    const t = setInterval(refreshPrinters, 5000);
-    return () => clearInterval(t);
+    return poll(refreshPrinters, 5000);
   }, [page, catalog, refreshPrinters]);
 
   const go = (p: Page) => { window.location.hash = "/" + HASH[p]; };
@@ -150,7 +150,7 @@ export default function Shell({ user, onSignOut, onUserChanged }: { user: User; 
       <NotifyPrefs open={prefsOpen} onOpenChange={setPrefsOpen} />
       <AccountGroups user={user} open={groupsOpen} onOpenChange={setGroupsOpen} onChanged={onUserChanged} />
       <div className="page" hidden={page !== "workspace"}>
-        <ErrorBoundary what="The workspace"><App user={user}
+        <ErrorBoundary what="The workspace"><App user={user} active={page === "workspace"} onSubmitted={openJobPage}
           reuseRequest={reuseRequest} onReused={() => { setReuseRequest(null); go("workspace"); }}
           partRequest={partRequest} onPartLoaded={() => { setPartRequest(null); go("workspace"); }} /></ErrorBoundary>
       </div>

@@ -9,6 +9,7 @@ everything. A job belongs to a group; a printer is shared (governed by the defau
     job.view                the job's owner, or "see_all" or "approve" in the job's group     job
     job.manage              the job's owner, or "manage_jobs" in the job's group              job
     print.pause             an owner on the plate, or "pause" in the job's group              job
+    print.direct            "queue" in the job's group: starting a print now skips the pool   job
     print.stop              as print.pause, but an owner only if the plate is not shared      job
     model.use               the model's uploader, or an admin                                 model
     plate.clear             an owner on the printer's latest plate, or "plates" for it        printer id
@@ -32,7 +33,7 @@ from fastapi import HTTPException
 
 from . import groups as G
 
-ACTIONS = {"admin", "job.see_all", "job.view", "job.manage", "print.pause", "print.stop", "model.use", "plate.clear",
+ACTIONS = {"admin", "job.see_all", "job.view", "job.manage", "print.pause", "print.stop", "print.direct", "model.use", "plate.clear",
            "plate.mark_occupied", "printer.see_people", "printer.see_connection", "printer.maintain", "printer.pick",
            "queue.manage", "filament.manage", "failures.view", "failures.explain", "group.members", "preset.share", "preset.delete", "job.approve"}
 
@@ -88,6 +89,8 @@ def can(user: dict[str, Any], action: str, target: Any = None) -> bool:
         if action == "print.stop":
             return mine and len({j.get("owner_id") for j in plate}) <= 1     # stopping ruins every part on a shared plate
         return mine
+    if action == "print.direct":
+        return bool(target) and "queue" in G.rights_in(user, G.job_group(target))
     if action == "plate.clear":
         if _printer_right(user, "plates", target):
             return True

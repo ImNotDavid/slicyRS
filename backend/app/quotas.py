@@ -78,8 +78,8 @@ def usage(user_id: str, group_id: str, period: dict[str, Any] | None) -> dict[st
     if not period:
         return {"hours": 0.0, "grams": 0.0}
     h = g = 0.0
-    for j in store.jobs.all():
-        if j.get("owner_id") != user_id or j.get("draft") or j.get("phase") not in COUNTED or G.job_group(j) != group_id:
+    for j in store.jobs.find(owner_id=user_id):
+        if j.get("draft") or j.get("phase") not in COUNTED or G.job_group(j) != group_id:
             continue
         t = j.get("submitted_at") or j.get("created") or 0
         if period["start"] <= t < period["end"]:

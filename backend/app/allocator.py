@@ -11,7 +11,7 @@ import time
 from typing import Any
 
 from . import groups as G
-from . import assign, bedstate, forecast, jobstate, notify, pipeline, upkeep, pipelinecfg, plates, queue, store, taskqueue
+from . import assign, bedstate, colours, forecast, jobstate, notify, pipeline, upkeep, pipelinecfg, plates, queue, store, taskqueue
 from .bedstate import BUSY
 from .catalog import job_nozzle, job_position
 
@@ -28,7 +28,7 @@ def _holds(j: dict[str, Any]) -> bool:
 
 
 def free_printers() -> list[dict[str, Any]]:
-    held = {j.get("printer_id") for j in store.jobs.all() if _holds(j)}
+    held = {j.get("printer_id") for j in store.jobs.find(phase=list(HOLDING)) if _holds(j)}
     out = []
     for p in store.printers.all():
         st = (p.get("status") or {}).get("state", "OFFLINE")
@@ -45,65 +45,63 @@ def priority(job: dict[str, Any]) -> tuple:
     return (0 if risk else 1, (job.get("pickup_by") or 0) if risk else 0, job.get("submitted_at") or 0)
 
 
+def _names(printers: list[dict[str, Any]]) -> str:
+    return ", ".join(p["name"] for p in printers)
+
+
 def waiting_reason(job: dict[str, Any]) -> str:
-    """Why a pooled job has not been given a printer yet, in words for the job's owner."""
-    held = {j.get("printer_id") for j in store.jobs.all() if _holds(j)}
-    printers = [p for p in store.printers.all() if G.printer_allows(p, G.job_group(job))]
+    """Why a pooled job has not been given a printer yet: one sentence for the job's owner, about what has to happen next. It never
+    names other people's jobs."""
+    printers = [p for p in store.printers.all() if p.get("enabled", True) and G.printer_allows(p, G.job_group(job))]
     if not printers:
         return "No printers are set up for this job's group"
     can = {c.printer_id for c in assign.rank([{**p, "assume_available": True} for p in printers], tuple(job["dims"]), job["filament"], job_nozzle(job), job_position(job))
            if c.eligible}
-    if not can:
+    printers = [p for p in printers if p["id"] in can]
+    if not printers:
         return "No printer can print this part"
-    if job.get("pinned_printer"):                  # lined up for one printer by an operator: only that one matters
-        pinned = store.printers.get(job["pinned_printer"])
-        if pinned:
-            printers = [pinned]
-            ahead = [j for j in queue.lane_jobs(pinned["id"]) if queue.sort_key(j) < queue.sort_key(job)]
-            prefix = f"Lined up for {pinned['name']}" + (f", {len(ahead)} ahead" if ahead else "") + ": "
-            rest = waiting_reason({**job, "pinned_printer": None, "_only": pinned["id"]})
-            return prefix + rest
-    if job.get("_only"):
-        printers = [p for p in printers if p["id"] == job["_only"]]
-    why = []
+    prefix, ahead = "", [j for j in store.jobs.find(phase="pooled") if j["id"] != job["id"] and not j.get("batch_lead") and queue.sort_key(j) < queue.sort_key(job)]
+    pinned = next((p for p in printers if p["id"] == job.get("pinned_printer")), None)
+    if pinned:                                     # lined up for one printer by an operator: only that one matters
+        printers = [pinned]
+        ahead = [j for j in ahead if j.get("pinned_printer") == pinned["id"]]
+        prefix = f"Lined up for {pinned['name']}: "
+    else:
+        ahead = [j for j in ahead if not j.get("pinned_printer") and j.get("filament") == job.get("filament")]
+    return prefix + _what_next(job, printers, len(ahead))
+
+
+def _what_next(job: dict[str, Any], printers: list[dict[str, Any]], ahead: int) -> str:
+    what = colours.describe(job["filament"], job.get("colour"))
+    colour = job.get("colour") if (job.get("colour") or "any") != "any" else None
+    on = [p for p in printers if (p.get("status") or {}).get("state", "OFFLINE") not in ("OFFLINE", "ERROR") or p.get("assume_available")]
+    usable = [p for p in on if not upkeep.unavailable(p)]
+    if not usable:
+        return "Every printer that can print this is out of service or offline. An operator needs to look at them"
+    if colour:
+        usable = [p for p in usable if assign.loaded_slot(p.get("status") or {}, job["filament"], colour) is not None]
+        if not usable:
+            return f"No printer in service has {what} loaded any more. Choose another colour, or ask an operator to load it"
     free_ids = {f["id"] for f in free_printers()}
-    for p in printers:
-        if p["id"] not in can:
-            continue
-        if (job.get("colour") or "any") != "any" and assign.loaded_slot(p.get("status") or {}, job["filament"], job["colour"]) is None:
-            why.append(f"{p['name']} does not have {job['filament']} in the chosen colour loaded")
-            continue
-        if p["id"] in free_ids:
-            return plates.hold_reason(job, time.time()) or "Starting soon"
-        st = (p.get("status") or {}).get("state", "OFFLINE")
-        bed = bedstate.get(p)["state"]
-        if not p.get("enabled", True):
-            why.append(f"{p['name']} is disabled")
-        elif upkeep.unavailable(p):
-            why.append(f"{p['name']}: {upkeep.unavailable(p)}")
-        elif p["id"] in held:
-            h = next((j for j in store.jobs.all() if j.get("printer_id") == p["id"] and _holds(j)), {})
-            why.append(f"{p['name']} is held by \"{h.get('name', 'another job')}\" ({h.get('phase')})")
-        elif st in BUSY:
-            why.append(f"{p['name']} is printing")
-        elif st == "ERROR" or (st == "OFFLINE" and not p.get("assume_available")):
-            why.append(f"{p['name']} is {'in error' if st == 'ERROR' else 'offline'}")
-        elif bed == "occupied":
-            why.append(f"{p['name']}: finished print still on the plate; its owner or an operator needs to confirm it is clear")
-        elif bed != "clear":
-            why.append(f"{p['name']}: plate state unknown; an operator needs to confirm it is clear")
-    return "; ".join(why) or plates.hold_reason(job, time.time()) or "Starting soon"
+    if any(p["id"] in free_ids for p in usable):
+        return plates.hold_reason(job, time.time()) or "Starting soon"
+    held = {j.get("printer_id") for j in store.jobs.find(phase=list(HOLDING)) if _holds(j)}
+    busy = [p for p in usable if (p.get("status") or {}).get("state") in BUSY or p["id"] in held]
+    to_clear = [p for p in usable if p not in busy]           # idle, but nobody has said the plate is empty
+    queue_note = f" ({ahead} ahead of you)" if ahead else ""
+    if to_clear:
+        return f"Waiting for someone to check that the plate is empty on {_names(to_clear)}{queue_note}"
+    return f"Waiting for a printer with {what} to finish its current print{queue_note}"
 
 
 def assign_pool() -> int:
-    for j in store.jobs.all():
-        if j.get("phase") == "pooled":
-            w = waiting_reason(j)
-            if w != j.get("waiting_for"):
-                store.jobs.update(j["id"], waiting_for=w)
+    for j in store.jobs.find(phase="pooled"):
+        w = waiting_reason(j)
+        if w != j.get("waiting_for"):
+            store.jobs.update(j["id"], waiting_for=w)
     n = 0
     now = time.time()
-    pooled = sorted((j for j in store.jobs.all() if j.get("phase") == "pooled"), key=queue.sort_key)   # staff order first (2.2)
+    pooled = sorted(store.jobs.find(phase="pooled"), key=queue.sort_key)   # staff order first (2.2)
     taken: set[str] = set()                      # jobs that joined another job's plate during this pass
     for job in pooled:
         if job["id"] in taken:
@@ -146,8 +144,8 @@ def expire_holds(now: float) -> int:
     pool after the hold time so the printer is not held for ever."""
     hold = pipelinecfg.get()["ready_hold_min"] * 60
     n = 0
-    for j in store.jobs.all():
-        if (j.get("phase") == "ready" and j.get("pooled") and not j.get("batch_lead") 
+    for j in store.jobs.find(phase="ready"):
+        if (j.get("pooled") and not j.get("batch_lead")
                 and now - (j.get("phase_at") or now) > hold):
             jobstate.transition(j["id"], "pooled", "allocator", state="pooled", reason="not started within the hold time",
                                 printer_id=None, printer_name=None)
@@ -157,9 +155,9 @@ def expire_holds(now: float) -> int:
 
 def check_pickups(now: float) -> None:
     """Flag jobs that will probably miss their pickup time (once), and tell their owner; flag jobs already past it."""
-    for j in store.jobs.all():
+    for j in store.jobs.find(phase=["pooled", *HOLDING]):
         by = j.get("pickup_by")
-        if not by or j.get("phase") not in ("pooled", "assigned", "slicing", "ready", "printing"):
+        if not by:
             continue
         if j["phase"] == "printing":
             end = (j.get("started_at") or now) + forecast.estimate_s(j)
@@ -181,7 +179,7 @@ def check_pickups(now: float) -> None:
 
 def _tell(kind: str, job: dict[str, Any], subject: str, body: str) -> None:
     if job.get("owner_email"):
-        notify.emit(kind, f"Your print {subject}", body, owners=[job["owner_email"]], link="/#/jobs", job=job)
+        notify.emit(kind, f"Your print {subject}", body, owners=[job["owner_email"]], link=f"/#/jobs/{job['id']}", job=job)
 
 
 def tick(now: float | None = None) -> dict[str, int]:

@@ -4,7 +4,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -29,6 +29,11 @@ class SliceIn(TransformIn):
     settings: dict[str, Any] = {}
     goal: str | None = None        # the one-click goal the settings came from, kept for the job page
     printer_id: str | None = None  # manual override; otherwise auto-assigned
+    colour: str | None = Field(None, max_length=40)   # the loaded colour the person chose; None or "any" = whatever is loaded
+
+
+def _colour(value: str | None) -> str | None:
+    return None if not value or value.lower() == "any" else value.lower()
 
 
 # Decided by the server, never by the user: the build plate comes from the assigned printer.
@@ -50,10 +55,20 @@ def _direct_group(user: dict[str, Any], printer: dict[str, Any]) -> str:
     return main if not gs or main in gs else gs[0]
 
 
+def _too_long(job: dict[str, Any], gid: str) -> str | None:
+    """Owner request: each group has a longest print it accepts. Why this one is over it, or None."""
+    g = store.groups.get(gid) or {}
+    limit_h, est = g.get("max_print_h"), (job.get("preview") or {}).get("time_s") or (job.get("stats") or {}).get("time_s")
+    if not limit_h or not est or est <= limit_h * 3600:
+        return None
+    return (f"This print is estimated at {est / 3600:.1f} h; {g.get('name')} allows at most {limit_h:g} h per print. "
+            "Split the plate, use a faster goal, or ask an admin.")
+
+
 def _discard_slice_drafts(user: dict[str, Any], model_id: str | None, keep: str | None = None) -> None:
     """A slice made to look at a part is a draft, not a job. Sending the same part to the pool replaces it."""
-    for j in store.jobs.all():
-        if j.get("draft") and j.get("direct") and j.get("owner_id") == user["id"] and j.get("model_id") == model_id and j["id"] != keep:
+    for j in store.jobs.find(owner_id=user["id"], draft=True):
+        if j.get("direct") and j.get("model_id") == model_id and j["id"] != keep:
             jobstate.discard(j["id"])
 
 
@@ -74,7 +89,7 @@ def start_slice(body: SliceIn, user: dict = User):
         return _slice_plate(body, plate, user)
     mesh = _transformed(body.model_id, body.rotation, body.scale, user)
     size = meshio.dims(mesh)
-    ranked = assign.rank(_fleet(user), size, body.filament, preset_nozzle(body.preset), tuple(body.position))
+    ranked = assign.rank(_fleet(user), size, body.filament, preset_nozzle(body.preset), tuple(body.position), _colour(body.colour))
     if body.printer_id:
         chosen = next((c for c in ranked if c.printer_id == body.printer_id), None)
         if not chosen or not chosen.eligible:
@@ -105,7 +120,7 @@ def start_slice(body: SliceIn, user: dict = User):
         "owner_email": user["email"],
         "printer_id": chosen.printer_id, "printer_name": printer.get("name"), "printer_model": chosen.model,
         "filament": body.filament, "preset": body.preset, "dims": size, "candidates": [c.asdict() for c in ranked],
-        "loaded_slot": chosen.loaded_slot, "queued": False, "printed": False,
+        "loaded_slot": chosen.loaded_slot, "colour": _colour(body.colour) or "any", "queued": False, "printed": False,
         "bed_type": printer.get("bed_type") or DEFAULT_BED_TYPE, "phase": "slicing", "phase_at": time.time(),
         "submitted_at": time.time(), "group_id": _direct_group(user, printer),
         "spec": {"model_id": body.model_id, "rotation": list(body.rotation), "scale": body.scale, "position": list(body.position),
@@ -132,30 +147,44 @@ def _do_slice(job_id: str, workdir: Path, input_path: Path, printer_model: str, 
         jobstate.transition(job_id, "failed", None, force=True, state="failed", error=str(e))
 
 
+LIST_DROPS = ("candidates", "stats_raw", "timelapse_before", "alerted_hms")      # never shown on a job card, and most of a record's size
+
+
+def _card(job: dict[str, Any]) -> dict[str, Any]:
+    spec = job.get("spec") or {}
+    return {**{k: v for k, v in job.items() if k not in LIST_DROPS}, "spec": {"goal": spec.get("goal"), "preset": spec.get("preset")}}
+
+
 @router.get("/api/jobs")
-def list_jobs(scope: str = "mine", user: dict = User):
-    """My jobs (everyone), or with `scope=all` every job (operators and admins: the All jobs page)."""
+def list_jobs(response: Response, scope: str = "mine", limit: int = Query(200, ge=1, le=5000), q: str = "", user: dict = User):
+    """My jobs (everyone), or with `scope=all` every job (operators and admins: the All jobs page). Newest first, at most `limit`;
+    the X-More header says whether there are older ones. Jobs still on the go are always included. `q` searches the whole history."""
     if scope not in ("mine", "all"):
         raise HTTPException(400, "scope must be mine or all")
     visible: set[str] = set()
     if scope == "all":
         permissions.require(user, "job.see_all", message="Only operators and admins can see everyone's jobs")
         visible = groups_mod.groups_with(user, "see_all")          # 3.0: the groups whose jobs this person may see
-    jobs = [j for j in store.jobs.all() if not j.get("draft")
-            and ((scope == "all" and groups_mod.job_group(j) in visible) or j.get("owner_id") == user["id"])
-            and (scope == "all" or j.get("owner_id") == user["id"])]
-    return sorted((_with_live(_with_plate_flag(j)) for j in jobs), key=lambda j: -j["created"])
+    mine = {} if scope == "all" else {"owner_id": user["id"]}
+    text = (q.strip(), ("name", "filament", "printer_name", "preset", "owner_email")) if q.strip() else None
+    ok = lambda j: not j.get("draft") and (scope == "mine" or j.get("owner_id") == user["id"] or groups_mod.job_group(j) in visible)  # noqa: E731
+    found = store.jobs.find(newest="created", limit=limit + 1, text=text, **mine)
+    response.headers["X-More"] = "1" if len(found) > limit else "0"
+    jobs = {j["id"]: j for j in found[:limit]}
+    if not text:
+        jobs.update({j["id"]: j for j in store.jobs.find(phase=list(OPEN_PHASES), **mine)})
+    on_plates = bedstate.on_plates()
+    return sorted((_with_live(_with_plate_flag(_card(j), on_plates)) for j in jobs.values() if ok(j)), key=lambda j: -j["created"])
 
 
-def _with_plate_flag(job: dict[str, Any]) -> dict[str, Any]:
+OPEN_PHASES = ("submitted", "previewing", "previewed", "awaiting_approval", "pooled", "assigned", "slicing", "ready", "printing")
+
+
+def _with_plate_flag(job: dict[str, Any], on_plates: set[str]) -> dict[str, Any]:
     """`plate_to_clear`: the job's print is over but its plate is still on the printer, so its owner can confirm it is clear from
-    Jobs (members do not see the Fleet page)."""
-    pid = job.get("printer_id")
-    if not pid or job.get("phase") not in ("printed", "failed", "unknown"):
-        return job
-    p = store.printers.get(pid)
-    on_plate = p and bedstate.get(p).get("state") == "occupied" and any(j["id"] == job["id"] for j in bedstate.last_plate(pid))
-    return {**job, "plate_to_clear": True} if on_plate else job
+    Jobs (members do not see the Fleet page). `on_plates` is bedstate.on_plates()."""
+    waiting = job.get("phase") in ("printed", "failed", "unknown") and job["id"] in on_plates
+    return {**job, "plate_to_clear": True} if waiting else job
 
 
 def _with_live(job: dict[str, Any]) -> dict[str, Any]:
@@ -214,6 +243,11 @@ def _remote_name(job: dict[str, Any]) -> str:
 def print_job(job_id: str, timelapse: bool = False, user: dict = User):
     job = _owned_job(job_id, user)
     _require_terms(user)
+    if not job.get("pooled"):                       # a pool job already had its turn; anything else would jump the queue
+        permissions.require(user, "print.direct", job, message="Only operators can start a print directly. Submit it to the pool: it starts "
+                            "by itself on the first printer that fits.")
+        if (why := _too_long(job, groups_mod.job_group(job))):
+            raise HTTPException(409, why)
     from .. import quotas
     if not job.get("printed") and (why := quotas.check(user, groups_mod.job_group(job), float((job.get("stats") or {}).get("time_s") or 0) / 3600,
                                                      float((job.get("stats") or {}).get("filament_g") or 0))):
@@ -230,7 +264,7 @@ def print_job(job_id: str, timelapse: bool = False, user: dict = User):
     if job.get("batch_lead"):                       # any owner on a shared plate may start it
         job = store.jobs.get(job["batch_lead"]) or job
     try:
-        out = printing.start(job, bundle, user)
+        out = printing.start(job, bundle, user, require_clear=True)
     except printing.PrintBlocked as e:
         raise HTTPException(e.status, e.message)
     if job.get("draft"):                            # a job exists once it has gone to a printer
@@ -289,8 +323,24 @@ def create_draft(body: DraftIn, user: dict = User):
                  "preset": body.preset, "settings": settings, "goal": body.goal},
     })
     jobstate.event(job_id, "phase", user["email"], **{"from": None, "to": "submitted"})
-    pipeline.request_preview(job_id)
+    if not _reuse_slice(job_id, user):
+        pipeline.request_preview(job_id)
     return store.jobs.get(job_id)
+
+
+def _reuse_slice(job_id: str, user: dict[str, Any]) -> bool:
+    """The person has usually just looked at this very plate sliced in the Workspace: use its numbers instead of slicing it again
+    while they wait. Only a slice for the preview printer's model counts, so the estimate means the same as a fresh preview."""
+    spec = (store.jobs.get(job_id) or {}).get("spec")
+    seen = next((j for j in store.jobs.find(owner_id=user["id"], draft=True) if j.get("direct") and j.get("phase") == "ready" and j.get("spec") == spec
+                 and j.get("printer_model") == pipeline.preview_model() and j.get("bed_type") == DEFAULT_BED_TYPE and (j.get("stats") or {}).get("time_s")), None)
+    if not seen:
+        return False
+    s = seen["stats"]
+    jobstate.transition(job_id, "previewing", None)
+    jobstate.transition(job_id, "previewed", None, preview={"time_s": s.get("time_s"), "filament_g": s.get("filament_g"), "layers": s.get("layers"),
+                                                            "model": seen["printer_model"]})
+    return True
 
 
 def _write_plate_files(job_id: str, instances) -> list[dict[str, Any]]:
@@ -330,14 +380,15 @@ def _draft_plate(body: DraftIn, plate, settings: dict[str, Any], user: dict[str,
         "spec": {"parts": parts, "position": list(centre), "filament": body.filament, "preset": body.preset, "settings": settings, "goal": body.goal},
     })
     jobstate.event(job_id, "phase", user["email"], **{"from": None, "to": "submitted"})
-    pipeline.request_preview(job_id)
+    if not _reuse_slice(job_id, user):
+        pipeline.request_preview(job_id)
     return store.jobs.get(job_id)
 
 
 def _slice_plate(body: SliceIn, plate, user: dict[str, Any]):
     instances = plate_instances(plate, user)
     size, centre = multipart.envelope(instances)
-    ranked = assign.rank(_fleet(user), size, body.filament, preset_nozzle(body.preset), centre)
+    ranked = assign.rank(_fleet(user), size, body.filament, preset_nozzle(body.preset), centre, _colour(body.colour))
     if body.printer_id:
         chosen = next((c for c in ranked if c.printer_id == body.printer_id), None)
         if not chosen or not chosen.eligible:
@@ -356,7 +407,7 @@ def _slice_plate(body: SliceIn, plate, user: dict[str, Any]):
         "created": time.time(), "owner_id": user["id"], "owner_email": user["email"],
         "printer_id": chosen.printer_id, "printer_name": printer.get("name"), "printer_model": chosen.model,
         "filament": body.filament, "preset": body.preset, "dims": size, "candidates": [c.asdict() for c in ranked],
-        "loaded_slot": chosen.loaded_slot, "queued": False, "printed": False,
+        "loaded_slot": chosen.loaded_slot, "colour": _colour(body.colour) or "any", "queued": False, "printed": False,
         "bed_type": printer.get("bed_type") or DEFAULT_BED_TYPE, "phase": "slicing", "phase_at": time.time(), "submitted_at": time.time(),
         "group_id": _direct_group(user, printer),
         "spec": {"parts": parts, "position": list(centre), "filament": body.filament, "preset": body.preset, "settings": body.settings, "goal": body.goal},
@@ -368,9 +419,10 @@ def _slice_plate(body: SliceIn, plate, user: dict[str, Any]):
 
 
 @router.get("/api/jobs/{job_id}/forecast")
-def job_forecast(job_id: str, pickup_by: float | None = None, user: dict = User):
+def job_forecast(job_id: str, pickup_by: float | None = None, colour: str | None = None, group_id: str | None = None, user: dict = User):
     job = _owned_job(job_id, user)
-    return forecast.pickup_check({**job, "submitted_at": time.time()}, pickup_by)
+    return forecast.pickup_check({**job, "submitted_at": job.get("submitted_at") or time.time(), "colour": _colour(colour) or job.get("colour"),
+                                  "group_id": group_id or job.get("group_id")}, pickup_by)
 
 
 class SubmitIn(BaseModel):
@@ -404,12 +456,9 @@ def submit_job(job_id: str, body: SubmitIn, user: dict = User):
         if (why := queue_mod.fits({**job, "group_id": gid}, printer)):
             raise HTTPException(409, f"{printer['name']} cannot print this: {why}")
         pinned = printer["id"]
-    limit_h = (store.groups.get(gid) or {}).get("max_print_h")
     est = (job.get("preview") or {}).get("time_s") or (job.get("stats") or {}).get("time_s")
-    if limit_h and est and est > limit_h * 3600:          # owner request: each group has a longest print the pool accepts
-        name = (store.groups.get(gid) or {}).get("name")
-        raise HTTPException(409, f"This print is estimated at {est / 3600:.1f} h; {name} allows at most {limit_h:g} h per print. "
-                                 "Split the plate, use a faster goal, or ask an admin.")
+    if (why := _too_long(job, gid)):
+        raise HTTPException(409, why)
     from .. import quotas                                 # 3.2: refuse a print that would go over the person's quota
     est_g = (job.get("preview") or {}).get("filament_g") or (job.get("stats") or {}).get("filament_g") or 0
     if (why := quotas.check(user, gid, (est or 0) / 3600, float(est_g))):
@@ -422,7 +471,7 @@ def submit_job(job_id: str, body: SubmitIn, user: dict = User):
     now = time.time()
     if body.pickup_by is not None and body.pickup_by <= now:
         raise HTTPException(400, "The pickup time must be in the future")
-    check = forecast.pickup_check({**job, "submitted_at": now}, body.pickup_by, now)
+    check = forecast.pickup_check({**job, "submitted_at": now, "colour": colour}, body.pickup_by, now)
     if not check["feasible"]:
         raise HTTPException(409, "No printer in the fleet can print this part")
     if not check["likely"]:
@@ -466,6 +515,25 @@ def cancel_job(job_id: str, user: dict = User):
         raise HTTPException(409, f"A job that is {job.get('phase')} cannot be cancelled")
     audit(user, "job_cancel", job["name"])
     return out
+
+
+class ColourIn(BaseModel):
+    colour: str = Field(max_length=40)          # a loaded colour, or "any"
+
+
+@router.post("/api/jobs/{job_id}/colour")
+def change_colour(job_id: str, body: ColourIn, user: dict = User):
+    """Pick another colour for a job that is still waiting (its spool may have been swapped for another), keeping its place."""
+    job = _owned_job(job_id, user)
+    if job.get("phase") not in ("pooled", "awaiting_approval"):
+        raise HTTPException(409, "The colour can only be changed while the job is waiting")
+    colour = _colour(body.colour) or "any"
+    if colour != "any" and not filament_mod.is_loaded(job["filament"], colour, groups_mod.job_group(job)):
+        raise HTTPException(409, f"No printer has {job['filament']} in that colour loaded any more. Pick another colour.")
+    store.jobs.update(job_id, colour=colour)
+    jobstate.event(job_id, "colour_changed", user["email"], colour=colour)
+    allocator.tick()
+    return store.jobs.get(job_id)
 
 
 class CauseIn(BaseModel):

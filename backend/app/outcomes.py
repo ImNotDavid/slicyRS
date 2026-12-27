@@ -55,8 +55,13 @@ def _summary(outcome: str, job: dict[str, Any], r: dict[str, Any]) -> str:
     return s
 
 
+def _open_jobs(printer_id: str) -> list[dict[str, Any]]:
+    """The printer's jobs that may still be waiting for a result (jobs from before phases were kept have none)."""
+    return [j for phase in ("printing", "ready", None) for j in store.jobs.find(phase=phase, printer_id=printer_id)]
+
+
 def _find_job(printer_id: str, subtask_name: str) -> dict[str, Any] | None:
-    for j in store.jobs.all():
+    for j in _open_jobs(printer_id):
         remote = (j.get("remote_name") or "").removesuffix(".gcode.3mf")
         if (j.get("printer_id") == printer_id and j.get("printed") and not j.get("result") and remote and remote == subtask_name
                 and not j.get("batch_lead")):
@@ -83,7 +88,8 @@ def mark_unknown(job: dict[str, Any], reason: str) -> None:
 
 
 def _unresolved(printer_id: str | None = None) -> list[dict[str, Any]]:
-    return [j for j in store.jobs.all() if j.get("printed") and not j.get("result") and not j.get("batch_lead")
+    jobs = store.jobs.all() if printer_id is None else _open_jobs(printer_id)
+    return [j for j in jobs if j.get("printed") and not j.get("result") and not j.get("batch_lead")
             and (printer_id is None or j.get("printer_id") == printer_id)]
 
 
@@ -175,7 +181,8 @@ def _tell_failed(job: dict[str, Any], result: dict[str, Any], skip: str | None =
     from . import notify
     where = f" at layer {result['layer']} of {result['total_layers']}" if result.get("layer") is not None and result.get("total_layers") else ""
     owners = [j["owner_email"] for j in [job, *(store.jobs.get(m) or {} for m in job.get("members") or [])] if j.get("owner_email")]
-    notify.emit("failed", f"Your print {job['name']} failed{where}", f"{job['name']} stopped on {job.get('printer_name')}{where}.\n\n{result['summary']}",
+    notify.emit("failed", f"Your print {job['name']} failed{where}", f"{job['name']} stopped on {job.get('printer_name')}{where}.\n\n{result['summary']}\n\n"
+                "When it is safe, take what is left off the plate and confirm on the job's page that it is empty.",
                 owners=owners, link=f"/#/jobs/{job['id']}", job=job, skip=skip,
                 operator_body=f"{job.get('printer_name')}: {job['name']} ({job.get('owner_email')}) failed{where}.")
 

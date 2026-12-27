@@ -55,7 +55,7 @@ def request(job: dict[str, Any], why: list[str], user: dict[str, Any]) -> None:
 def waiting_for(user: dict[str, Any]) -> list[dict[str, Any]]:
     """Prints waiting in the groups where this person can approve, oldest first."""
     mine = G.groups_with(user, "approve")
-    out = [j for j in store.jobs.all() if j.get("phase") == "awaiting_approval" and G.job_group(j) in mine]
+    out = [j for j in store.jobs.find(phase="awaiting_approval") if G.job_group(j) in mine]
     return sorted(out, key=lambda j: j.get("submitted_at") or 0)
 
 
@@ -69,7 +69,7 @@ def decide(job: dict[str, Any], approve: bool, by: dict[str, Any], note: str = "
         out = jobstate.transition(job["id"], "pooled", by["email"], state="pooled", pooled=True, approval=decision, reason="approved")
         notify.emit("approved", f"Approved: {job['name']}", f"{decision['by_name']} approved {job['name']}. It is in the pool and starts "
                     "by itself when a printer that fits is free." + (f"\n\nNote: {decision['note']}" if decision["note"] else ""),
-                    owners=[owner.get("email")] if owner else [], link=f"/#/job/{job['id']}")
+                    owners=[owner.get("email")] if owner else [], link=f"/#/jobs/{job['id']}")
         from . import allocator
         allocator.tick()
     else:
@@ -77,5 +77,5 @@ def decide(job: dict[str, Any], approve: bool, by: dict[str, Any], note: str = "
                                   (f": {decision['note']}" if decision["note"] else ""), reason="rejected")
         notify.emit("rejected", f"Rejected: {job['name']}", f"{decision['by_name']} rejected {job['name']}." +
                     (f"\n\nReason: {decision['note']}" if decision["note"] else ""), owners=[owner.get("email")] if owner else [],
-                    link=f"/#/job/{job['id']}")
+                    link=f"/#/jobs/{job['id']}")
     return out

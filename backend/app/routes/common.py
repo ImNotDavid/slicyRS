@@ -27,7 +27,7 @@ def _public_printer(p: dict[str, Any], admin: bool, people: bool = False) -> dic
            "queue_depth": _queue_depth(p["id"]), "live": bool(p.get("host")),
            "maintenance": p.get("maintenance") if (p.get("maintenance") or {}).get("on") else None,   # the note is for everyone (owner decision)
            "attention": p.get("attention") or None, "unavailable": upkeep.unavailable(p), "wait_s": upkeep.wait_s(p),
-           "camera": _has_camera(p), "needs_cause": _needs_cause(p), "groups": p.get("groups") or []}
+           "camera": _has_camera(p), "timelapse": _has_timelapse(p), "needs_cause": _needs_cause(p), "groups": p.get("groups") or []}
     if people or admin:
         out.update(printer_people(p))
     if admin:
@@ -60,9 +60,14 @@ def live_progress(job: dict[str, Any]) -> dict[str, Any] | None:
 def printer_people(printer: dict[str, Any]) -> dict[str, Any]:
     """Who is using a printer, for operators and admins only: the owners of the jobs on it now (a shared plate
     can have several), and whoever used it last. A finished job counts as in use until the plate is cleared."""
-    jobs = [j for j in store.jobs.all() if j.get("printer_id") == printer["id"] and not j.get("draft")]
+    ended = {"printed", "failed", "unknown"}
     bed = bedstate.get(printer) or {}
-    plate = {j["id"] for j in bedstate.last_plate(printer["id"])}      # only the latest plate: older finished jobs are long gone
+    last_plate = bedstate.last_plate(printer["id"])
+    jobs = [j for j in store.jobs.find(phase=list(ACTIVE_PHASES), printer_id=printer["id"]) if not j.get("draft")]
+    jobs += [j for j in last_plate if j.get("phase") in ended]
+    if not last_plate:                                    # records from before start times were kept
+        jobs += store.jobs.find(phase=list(ended), printer_id=printer["id"], newest="created", limit=5)
+    plate = {j["id"] for j in last_plate}      # only the latest plate: older finished jobs are long gone
     current = [j for j in jobs if j.get("phase") in ACTIVE_PHASES
                or (bed.get("state") == "occupied" and j["id"] in plate and j.get("phase") in {"printed", "failed", "unknown"})]
     finished = sorted((j for j in jobs if j.get("phase") in {"printed", "failed", "unknown"}), key=lambda j: j.get("phase_at") or j.get("created") or 0)
@@ -92,9 +97,14 @@ def _has_camera(p: dict[str, Any]) -> bool:
     return camera.supported(p) and bool((p.get("host") and p.get("serial") and p.get("access_code")) or p.get("gateway"))
 
 
+def _has_timelapse(p: dict[str, Any]) -> bool:
+    from .. import camera
+    return camera.timelapse_supported(p) and not p.get("gateway")      # not brought back through a gateway yet
+
+
 def _queue_depth(printer_id: str) -> int:
-    return sum(1 for j in store.jobs.all()
-               if j.get("printer_id") == printer_id and j.get("queued") and not j.get("printed"))
+    return sum(1 for j in store.jobs.find(phase=list(ACTIVE_PHASES), printer_id=printer_id)
+               if j.get("queued") and not j.get("printed"))
 
 
 def _fleet(user: dict[str, Any] | None = None) -> list[dict[str, Any]]:

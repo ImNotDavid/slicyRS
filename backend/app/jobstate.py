@@ -46,7 +46,7 @@ def event(job_id: str, kind: str, actor: str | None = None, **data: Any) -> dict
 
 
 def events_for(job_id: str) -> list[dict[str, Any]]:
-    return [e for e in store.events.all() if e["job_id"] == job_id]
+    return store.events.find(job_id=job_id)
 
 
 def transition(job_id: str, to: str, actor: str | None = None, *, force: bool = False, **fields: Any) -> dict[str, Any] | None:

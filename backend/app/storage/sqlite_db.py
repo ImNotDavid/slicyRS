@@ -1,5 +1,6 @@
 """SQLite implementation of the Database interface: one file, safe across processes (WAL), tasks claimed atomically."""
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -12,6 +13,29 @@ COLS = "id,kind,payload,status,attempts,max_attempts,lease_until,worker,created,
 def _task(r) -> dict[str, Any]:
     return {"id": r[0], "kind": r[1], "payload": json.loads(r[2]), "status": r[3], "attempts": r[4], "max_attempts": r[5],
             "lease_until": r[6], "worker": r[7], "created": r[8], "finished": r[9], "error": r[10]}
+
+
+# Fields looked up often enough to be indexed: without these every poll would read and decode the whole job history.
+INDEXES = {"docs_phase": ("phase", "printer_id"), "docs_printer": ("printer_id", "started_at"), "docs_owner": ("owner_id", "created"),
+           "docs_job": ("job_id",), "docs_created": ("created",)}
+
+
+def _field(name: str) -> str:
+    if not re.fullmatch(r"[a-z_][a-z0-9_]*", name):          # field names go into the SQL text, so only plain ones are allowed
+        raise ValueError(f"Bad field name {name!r}")
+    return f"json_extract(body,'$.{name}')"
+
+
+def _where(collection: str, where: dict[str, Any]) -> tuple[str, list[Any]]:
+    sql, args = "collection=?", [collection]
+    for k, v in where.items():
+        if isinstance(v, (list, tuple, set, frozenset)):
+            sql += f" AND {_field(k)} IN ({','.join('?' * len(v))})"
+            args += list(v)
+        else:
+            sql += f" AND {_field(k)} IS ?"
+            args.append(v)
+    return sql, args
 
 
 class SqliteCollection:
@@ -27,6 +51,26 @@ class SqliteCollection:
         with self.db.lock:
             row = self.db.conn.execute("SELECT body FROM docs WHERE collection=? AND key=?", (self.name, key)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def find(self, *, newest: str | None = None, limit: int | None = None, text: tuple[str, tuple[str, ...]] | None = None,
+             **where: Any) -> list[dict[str, Any]]:
+        sql, args = _where(self.name, where)
+        if text:
+            words, fields = text
+            sql += " AND (" + " OR ".join(f"instr(lower(ifnull({_field(f)},'')),?)>0" for f in fields) + ")"
+            args += [words.lower()] * len(fields)
+        sql += f" ORDER BY {_field(newest)} DESC, rowid DESC" if newest else " ORDER BY rowid"
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(limit)
+        with self.db.lock:
+            rows = self.db.conn.execute(f"SELECT body FROM docs WHERE {sql}", args).fetchall()
+        return [json.loads(r[0]) for r in rows]
+
+    def max(self, field: str, **where: Any) -> Any:
+        sql, args = _where(self.name, where)
+        with self.db.lock:
+            return self.db.conn.execute(f"SELECT MAX({_field(field)}) FROM docs WHERE {sql}", args).fetchone()[0]
 
     def put(self, key: str, value: dict[str, Any]) -> dict[str, Any]:
         with self.db.lock:
@@ -105,6 +149,8 @@ class SqliteDatabase:
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.execute("CREATE TABLE IF NOT EXISTS docs (collection TEXT NOT NULL, key TEXT NOT NULL, body TEXT NOT NULL, "
                           "PRIMARY KEY (collection, key))")
+        for name, fields in INDEXES.items():
+            self.conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON docs (collection, {', '.join(_field(f) for f in fields)})")
         self.conn.execute("CREATE TABLE IF NOT EXISTS ratelimit (key TEXT NOT NULL, ts REAL NOT NULL)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ratelimit_key ON ratelimit (key, ts)")
         self._rate_calls = 0

@@ -7,18 +7,25 @@ import LiveProgress from "./LiveProgress";
 import CameraView from "./CameraView";
 import { statusOf } from "./JobsGrid";
 import { fmtTime } from "../format";
+import { poll } from "../poll";
+import ColourChange from "./ColourChange";
+import { colourName } from "../colours";
 import { TRAVEL, type FeatureInfo } from "../gcode";
 
 const when = (t: number) => new Date(t * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const show = (v: unknown, unit?: string) => (typeof v === "boolean" ? (v ? "on" : "off") : `${v}${unit ? ` ${unit}` : ""}`);
 const hex = (n: number) => "#" + n.toString(16).padStart(6, "0");
 const CANCELLABLE = ["submitted", "previewing", "previewed", "awaiting_approval", "pooled", "assigned", "slicing", "ready"];
+const PHASES: Record<string, string> = { submitted: "Sent", previewing: "Estimating", previewed: "Estimated", awaiting_approval: "Waiting for approval", pooled: "Waiting in the pool", assigned: "Printer chosen",
+  slicing: "Slicing", ready: "Sliced", printing: "Printing", printed: "Printed", failed: "Failed", unknown: "Result unknown", cancelled: "Cancelled", rejected: "Rejected" };
+const OPEN = ["submitted", "previewing", "previewed", "awaiting_approval", "pooled", "assigned", "slicing", "ready", "printing"];
 type Tab = "settings" | "history" | "files";
 
 /** One sentence on where the job is and what happens next. */
 function statusLine(p: Page): string {
   const j = p.job;
-  if (p.plate_to_clear) return `Finished on ${p.printer?.name}. Collect it, then confirm the plate is clear so the next job can start.`;
+  if (p.plate_to_clear && statusOf(j).key === "fail") return `${j.result?.summary ?? `The print on ${p.printer?.name} failed.`} When it is safe, take what is left off the plate and confirm it is empty.`;
+  if (p.plate_to_clear) return `Ready on ${p.printer?.name}. Collect it, then confirm the plate is empty so the next print can start.`;
   if (j.result) return j.result.summary;
   switch (j.phase) {
     case "awaiting_approval": return `Waiting for a group operator to approve it, because ${j.approval?.reasons.join(" and ") ?? "the group asks for approval"}.`;
@@ -58,12 +65,11 @@ export default function JobPage({ id, catalog, onBack, onReuse }: {
   };
   const load = () => api.jobPage(id).then(setP).catch((e) => setErr(e.message));
   useEffect(() => { setP(null); setGcode(null); setTab("settings"); setView("toolpaths"); load(); }, [id]);   // eslint-disable-line react-hooks/exhaustive-deps
-  const printing = p?.job.phase === "printing" || !!p?.live;
-  useEffect(() => {                         // while it prints, keep the numbers fresh
-    if (!printing) return;
-    const t = setInterval(() => api.jobPage(id).then(setP).catch(() => {}), 5000);
-    return () => clearInterval(t);
-  }, [printing, id]);
+  const open = !!p?.live || OPEN.includes(p?.job.phase ?? "");
+  useEffect(() => {                         // until it is over, keep the page up to date by itself
+    if (!open) return;
+    return poll(() => { api.jobPage(id).then(setP).catch(() => {}); }, 5000);
+  }, [open, id]);
   useEffect(() => { if (p?.gcode) fetch(gcodeUrl(id)).then((r) => (r.ok ? r.text() : null)).then(setGcode).catch(() => setGcode(null)); }, [p?.gcode, id]);
 
   const bed = useMemo<[number, number, number]>(() => (p?.printer && catalog?.printer_models[p.printer.model]?.bed) || [256, 256, 256], [p, catalog]);
@@ -90,12 +96,13 @@ export default function JobPage({ id, catalog, onBack, onReuse }: {
           {!p.mine && p.owner && <p className="muted">Owner: {p.owner}</p>}
         </div>
         <div className="job-actions">
-          {p.mine && <button className="btn primary" onClick={() => onReuse(p)}><Repeat size={14} /> Same settings again</button>}
+          {p.plate_to_clear && p.printer && <button className="btn primary" aria-expanded={clearing} onClick={() => setClearing(!clearing)}>{p.is_staff_plate ? "Confirm plate is clear" : "I have collected it"}</button>}
+          {p.mine && <button className={"btn" + (p.plate_to_clear ? "" : " primary")} onClick={() => onReuse(p)}><Repeat size={14} /> Same settings again</button>}
           {p.gcode && p.can_manage && <a className="btn" href={gcodeUrl(id)}><Download size={14} /> Download G-code</a>}
-          {p.plate_to_clear && p.printer && <button className="btn" onClick={() => setClearing(!clearing)}>Confirm plate is clear</button>}
           {p.can_manage && j.phase && CANCELLABLE.includes(j.phase) && <button className="btn danger" onClick={() => confirm(`Cancel ${j.name}?`) && api.cancel(id).then(load)}><X size={14} /> Cancel job</button>}
         </div>
       </header>
+      {p.can_manage && (j.phase === "pooled" || j.phase === "awaiting_approval") && <ColourChange job={j} onChanged={load} />}
       {p.live && (
         <section className="live-panel" aria-label="Live progress">
           <div className="live-head"><span className="lbl">Live from {p.printer?.name}</span>
@@ -108,7 +115,7 @@ export default function JobPage({ id, catalog, onBack, onReuse }: {
           <LiveProgress live={p.live} full />
         </section>
       )}
-      {clearing && p.printer && <PlateCheck printerId={p.printer.id} askCause={p.can_explain && !p.cause} onDone={() => { setClearing(false); load(); }} />}
+      {clearing && p.printer && <PlateCheck printerId={p.printer.id} staff={p.is_staff_plate} askCause={p.can_explain && !p.cause} onDone={() => { setClearing(false); load(); }} />}
       {(p.can_explain || p.cause) && (
         <section className="cause-card" aria-label="Why it failed">
           <span className="lbl">Why did it fail?</span>
@@ -138,7 +145,7 @@ export default function JobPage({ id, catalog, onBack, onReuse }: {
           <div className="card-head"><h3>{view === "photo" ? "Plate photo" : view === "camera" ? "Live camera" : view === "timelapse" ? "Timelapse" : "Sliced preview"}</h3>
             <div className="seg small" role="radiogroup" aria-label="Preview">
               <button role="radio" aria-checked={view === "toolpaths"} className={view === "toolpaths" ? "on" : ""} onClick={() => setView("toolpaths")}>Toolpaths</button>
-              <button role="radio" aria-checked={view === "photo"} className={view === "photo" ? "on" : ""} onClick={() => setView("photo")}>Plate photo</button>
+              {(p.camera || p.photo) && <button role="radio" aria-checked={view === "photo"} className={view === "photo" ? "on" : ""} onClick={() => setView("photo")}>Plate photo</button>}
               {p.timelapse && <button role="radio" aria-checked={view === "timelapse"} className={view === "timelapse" ? "on" : ""} onClick={() => setView("timelapse")}>Timelapse</button>}
               {p.camera && p.printer && (p.live || p.plate_to_clear) && <button role="radio" aria-checked={view === "camera"} className={view === "camera" ? "on" : ""} onClick={() => setView("camera")}>Live camera</button>}
             </div></div>
@@ -147,7 +154,7 @@ export default function JobPage({ id, catalog, onBack, onReuse }: {
             : <div className="photo-slot big"><span>This printer records timelapses as {p.timelapse_type?.toUpperCase()} files, which browsers cannot play. <a href={p.timelapse}>Download it</a> and open it in a video player such as VLC.</span></div>)
           : view === "camera" && p.printer ? <CameraView printerId={p.printer.id} /> : view === "photo" ? (
             p.photo ? <img src={p.photo} alt="The finished plate" className="job-photo" /> :
-              <div className="photo-slot big"><Camera size={22} /><span>{p.camera ? "A picture of the plate is taken when the print ends." : "This printer's camera is not supported yet (the A1 and P1 families are)."}</span></div>
+              <div className="photo-slot big"><Camera size={22} /><span>A picture of the plate is taken when the print ends.</span></div>
           ) : gcode ? (
             <>
               <div className="job-preview">
@@ -173,11 +180,11 @@ export default function JobPage({ id, catalog, onBack, onReuse }: {
             {p.shared_with.length > 0 && <p className="muted small">Shares the plate with {p.shared_with.length} other part{p.shared_with.length > 1 ? "s" : ""}. Any owner can clear it afterwards.</p>}
             {p.mine && p.parts.some((x) => !x.available) && <p className="muted small">The model file was removed after not being used for a while. "Same settings again" keeps the settings and asks for the file.</p>}
           </section>
-          <section className="job-card" aria-label="Finished plate">
+          {(p.camera || p.photo) && <section className="job-card" aria-label="Finished plate">
             <h3>Finished plate</h3>
             {p.photo ? <img src={p.photo} alt="The finished plate" className="job-photo" /> :
-              <div className="photo-slot"><Camera size={20} /><span>{p.camera ? "A picture of the plate is taken when the print ends." : "This printer's camera is not supported yet."}</span></div>}
-          </section>
+              <div className="photo-slot"><Camera size={20} /><span>A picture of the plate is taken when the print ends.</span></div>}
+          </section>}
         </div>
       </div>
 
@@ -191,7 +198,7 @@ export default function JobPage({ id, catalog, onBack, onReuse }: {
           <>
             <dl className="review-facts">
               <dt>Goal</dt><dd>{p.goal?.name ?? "Custom settings"} ({p.preset} preset)</dd>
-              <dt>Material</dt><dd>{p.filament}, {p.nozzle_mm} mm nozzle</dd>
+              <dt>Material</dt><dd>{j.colour && j.colour !== "any" ? `${colourName(j.colour)} ` : ""}{p.filament}, {p.nozzle_mm} mm nozzle</dd>
               <dt>Supports</dt><dd>{supports ? `${String(full.support_type ?? "").startsWith("tree") ? "Tree" : "Normal"}${full.support_critical_regions_only ? ", critical overhangs only" : ""}${full.support_on_build_plate_only ? ", from the build plate only" : ""}` : "None"}</dd>
             </dl>
             <div className="lbl">Changed from the preset</div>
@@ -216,7 +223,7 @@ export default function JobPage({ id, catalog, onBack, onReuse }: {
           <ol className="timeline">
             {p.events.map((e) => (
               <li key={e.id}><i className={e.kind === "phase" && String(e.data.to) === "failed" ? "bad" : ""} aria-hidden="true" />
-                <span>{e.kind === "phase" ? `${String(e.data.from ?? "new")} → ${String(e.data.to)}${e.data.reason ? ` (${String(e.data.reason)})` : ""}` : `${e.kind.replace(/_/g, " ")}${e.data.reason ? ` (${String(e.data.reason)})` : ""}`}
+                <span>{e.kind === "phase" ? `${PHASES[String(e.data.to)] ?? String(e.data.to)}${e.data.reason ? ` (${String(e.data.reason)})` : ""}` : `${e.kind[0].toUpperCase()}${e.kind.slice(1).replace(/_/g, " ")}${e.data.reason ? ` (${String(e.data.reason)})` : ""}`}
                   {e.actor && <span className="muted"> · {e.actor}</span>}</span>
                 <span className="lbl">{when(e.at)}</span></li>
             ))}

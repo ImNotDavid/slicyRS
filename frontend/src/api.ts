@@ -28,7 +28,7 @@ export type Printer = {
   bed?: Bed;
   users?: PrinterPerson[]; last_user?: PrinterPerson | null;   // operators and admins only
   maintenance?: { on: boolean; note: string; by: string; at: number } | null; attention?: { reason: string; at: number; job_id?: string | null } | null;
-  unavailable?: string | null; wait_s?: number | null; camera?: boolean; needs_cause?: string | null; groups?: string[];
+  unavailable?: string | null; wait_s?: number | null; camera?: boolean; timelapse?: boolean; needs_cause?: string | null; groups?: string[];
   id: string; name: string; model: string; hardened_nozzle?: boolean; enabled: boolean; queue_depth: number; live: boolean; bed_type: string; nozzle_mm?: number;
   status: { state: string; ams?: AmsSlot[]; progress?: number; error?: string | null; remaining_min?: number; layer_num?: number; total_layer_num?: number; nozzle_c?: number; bed_c?: number };
   // admin only
@@ -46,11 +46,11 @@ export type QueueLane = { id: string; name?: string; model?: string; nozzle_mm?:
   bed?: string; now?: QueueCard | null; coming?: QueueCard[]; jobs: QueueCard[] };
 export type HomeData = {
   mine: { printing: { id: string; name: string; printer_name: string | null; live: Live | null }[]; waiting: { id: string; name: string; waiting_for: string | null; phase: string }[];
-    to_collect: { id: string; name: string; printer_name: string | null }[]; recent: { id: string; name: string; phase: string }[] };
-  pool: { jobs_waiting: number; printers: number; printers_free: number; typical_wait_s: number | null; printers_out: number };
+    to_collect: { id: string; name: string; printer_name: string | null; phase: string }[]; recent: { id: string; name: string; phase: string }[] };
+  pool: { jobs_waiting: number; printers: number; printers_free: number; typical_wait_s: number | null; printers_out: number; plates_to_check: number };
   notices: { id: string; text: string; level: "info" | "warning"; created: number; by: string; until: number | null }[];
   fleet?: { by_state: Record<string, number>; needs_attention: { id: string; name: string; why: string }[]; maintenance: { id: string; name: string; note: string }[];
-    plates_to_clear: { id: string; name: string }[]; at_risk: number; flags?: FailureFlag[] };
+    plates_to_clear: { id: string; name: string; state: Bed["state"] }[]; at_risk: number; flags?: FailureFlag[] };
 };
 export type SavedPart = { id: string; name: string; created: number | null; last_used: number | null; dims: [number, number, number] | null; folder_id: string | null;
   available: boolean; size: number; jobs: number; printed: number; last_job: { id: string; name: string; phase: string; filament: string } | null };
@@ -80,7 +80,7 @@ export type JobPage = {
   settings: Record<string, number | string | boolean>; parts: JobPart[]; shared_with: { name: string; owner?: string }[];
   printer: { id: string; name: string; model: string; bed_type: string } | null; estimate_s: number | null; actual_s: number | null;
   filament_g: number | null; layers: number | null; result: Job["result"]; gcode: boolean; files_deleted: boolean; plate_to_clear: boolean;
-  photo: string | null; camera: boolean; timelapse: string | null; timelapse_type: string | null; timelapse_wanted: boolean; events: JobEvent[]; live: Live | null;
+  can_print: boolean; is_staff_plate: boolean; photo: string | null; camera: boolean; timelapse: string | null; timelapse_type: string | null; timelapse_wanted: boolean; events: JobEvent[]; live: Live | null;
 };
 export type Gateway = { id: string; name: string; created: number | null; last_seen: number | null; version?: string | null; online: boolean; printers: string[] };
 export type PrinterInput = {
@@ -122,7 +122,7 @@ export type AuditEntry = { id: string; at: number; actor: string; action: string
 export type ProbeResult = { ok: boolean; error: string | null; state?: string; ams?: AmsSlot[] };
 export type Candidate = {
   printer_id: string; name: string; model: string; eligible: boolean; score: number;
-  reasons: string[]; blockers: string[]; loaded_slot: number | null; wait_s?: number | null;
+  reasons: string[]; blockers: string[]; loaded_slot: number | null; wait_s?: number | null; bed?: Bed["state"];
 };
 export type AssignResult = { dims: [number, number, number]; chosen: string | null; candidates: Candidate[] };
 export type Phase = "submitted" | "previewing" | "previewed" | "awaiting_approval" | "pooled" | "assigned" | "slicing" | "ready" | "printing" | "printed" | "failed" | "unknown" | "cancelled" | "rejected";
@@ -131,14 +131,14 @@ export type Job = {
   pickup_by?: number | null; at_risk?: boolean; waiting_for?: string; submitted_at?: number | null; auto_start?: boolean;
   allow_batching?: boolean; members?: string[]; batch_lead?: string | null; plate_share?: number | null;
   preview?: { time_s?: number; filament_g?: number; layers?: number };
-  printer_id: string | null; printer_name: string | null; printer_model: string | null; filament: string; preset: string;
+  printer_id: string | null; printer_name: string | null; printer_model: string | null; filament: string; preset: string; colour?: string | null;
   queued: boolean; printed: boolean; pooled?: boolean; created: number; plate_to_clear?: boolean; spec?: { goal?: string | null }; live?: Live; bundle?: string | null; owner_email?: string; files_deleted_at?: number | null;
   result?: { outcome: "finished" | "failed" | "unknown"; summary: string; layer: number | null; total_layers: number | null;
              hms: { code: string; text: string }[]; duration_s: number | null } | null;
   stats?: { time_s?: number; filament_g?: number; layers?: number; mock?: boolean };
   approval?: { reasons: string[]; requested: number; decision?: "approved" | "rejected"; by_name?: string; at?: number; note?: string } | null;
 };
-export type Forecast = { feasible: boolean; earliest_finish: number | null; jobs_ahead: number; printer_name: string | null; likely?: boolean };
+export type Forecast = { feasible: boolean; earliest_finish: number | null; jobs_ahead: number; printer_name: string | null; likely?: boolean; plate_check?: boolean; in_service?: boolean };
 export type JobEvent = { id: string; kind: string; at: number; actor: string | null; data: Record<string, unknown> };
 export type PipelineSettings = { cooling_margin_min: number; operator_delay_min: number; ready_hold_min: number; estimate_buffer_pct: number; max_hold_h: number;
   batch_slack_min: number; plate_max_parts: number; plate_max_h: number };
@@ -212,15 +212,16 @@ export const api = {
   },
   orient: (model_id: string, mode: "flat" | "auto" | "face", normal?: [number, number, number]) =>
     post(`/api/models/${model_id}/orient`, { mode, normal }).then(j<{ rotation: [number, number, number]; dims: [number, number, number]; before: { overhang_percent: number }; after: { overhang_percent: number; contact_mm2: number } }>),
-  assign: (plate: PlateSpec, filament: string, nozzle_mm: number) =>
-    post("/api/assign", { ...plate, filament, nozzle_mm }).then(j<AssignResult>),
+  assign: (plate: PlateSpec, filament: string, nozzle_mm: number, colour?: string | null) =>
+    post("/api/assign", { ...plate, filament, nozzle_mm, colour }).then(j<AssignResult>),
   arrange: (parts: PartPayload[], printer_model: string, filament: string, preset: string) =>
     post("/api/plate/arrange", { parts, printer_model, filament, preset }).then(j<{ parts: { position: [number, number]; rotation_z: number }[] }>),
-  slice: (body: PlateSpec & { filament: string; preset: string; settings: Record<string, unknown>; printer_id?: string; goal?: string | null }) =>
+  slice: (body: PlateSpec & { filament: string; preset: string; settings: Record<string, unknown>; printer_id?: string; goal?: string | null; colour?: string | null }) =>
     post("/api/slice", body).then(j<Job>),
   draft: (body: PlateSpec & { filament: string; preset: string; settings: Record<string, unknown>; goal?: string | null }) =>
     post("/api/jobs/preview", body).then(j<Job>),
-  forecast: (id: string, pickup_by?: number) => fetch(`/api/jobs/${id}/forecast${pickup_by ? `?pickup_by=${pickup_by}` : ""}`).then(j<Forecast>),
+  forecast: (id: string, q: { colour?: string | null; group_id?: string } = {}) =>
+    fetch(`/api/jobs/${id}/forecast?${new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][])}`).then(j<Forecast>),
   submit: async (id: string, body: { pickup_by?: number | null; colour?: string; auto_start?: boolean; allow_batching?: boolean; timelapse?: boolean; group_id?: string; printer_id?: string | null }) => {
     const res = await post(`/api/jobs/${id}/submit`, body);
     if (res.status === 409) { const d = await res.json().catch(() => ({})); if (d.earliest_pickup) throw Object.assign(new Error(d.detail), { earliest: d.earliest_pickup as number }); throw new Error(d.detail ?? "Cannot submit"); }
@@ -228,6 +229,7 @@ export const api = {
   },
   discard: (id: string) => send("DELETE", `/api/jobs/${id}`).then(j<{ ok: boolean }>),
   cancel: (id: string) => post(`/api/jobs/${id}/cancel`).then(j<Job>),
+  changeColour: (id: string, colour: string) => post(`/api/jobs/${id}/colour`, { colour }).then(j<Job>),
   events: (id: string) => fetch(`/api/jobs/${id}/events`).then(j<JobEvent[]>),
   setMaintenance: (id: string, on: boolean, note = "") => post(`/api/printers/${id}/maintenance`, { on, note }).then(j<Printer>),
   controlPrint: (jobId: string, action: "pause" | "resume" | "stop") => post(`/api/jobs/${jobId}/${action}`).then(j<{ ok: boolean; done: boolean; state: string }>),
@@ -279,13 +281,16 @@ export const api = {
   setPrices: (per_kg: Record<string, number | null>) => send("PUT", "/api/admin/costs/prices", { per_kg }).then(j<Record<string, number>>),
   loadedFilament: () => fetch("/api/filament/loaded").then(j<LoadedMaterial[]>),
   markReady: (id: string) => post(`/api/printers/${id}/ready`).then(j<Printer>),
-  bedClear: (id: string, c: { bed_empty: boolean; plate_matches: boolean; filament_matches: boolean; cause?: string | null; cause_note?: string }) => post(`/api/printers/${id}/bed/clear`, c).then(j<Bed>),
+  bedClear: (id: string, c: { bed_empty: boolean; plate_matches: boolean; filament_matches: boolean; ready?: boolean; cause?: string | null; cause_note?: string }) => post(`/api/printers/${id}/bed/clear`, c).then(j<Bed>),
   bedOccupied: (id: string) => post(`/api/printers/${id}/bed/occupied`).then(j<Bed>),
   pipeline: () => fetch("/api/admin/pipeline").then(j<PipelineSettings>),
   savePipeline: (s: Partial<PipelineSettings>) => send("PUT", "/api/admin/pipeline", s).then(j<PipelineSettings>),
   stats: () => fetch("/api/admin/stats").then(j<Stats>),
   job: (id: string) => fetch(`/api/jobs/${id}`).then(j<Job>),
-  jobs: (scope: "mine" | "all" = "mine") => fetch(`/api/jobs${scope === "all" ? "?scope=all" : ""}`).then(j<Job[]>),
+  jobs: async (scope: "mine" | "all" = "mine", limit = 200, q = "") => {
+    const res = await fetch(`/api/jobs?${new URLSearchParams({ scope, limit: String(limit), q })}`);
+    return { jobs: await j<Job[]>(res), more: res.headers.get("X-More") === "1" };
+  },
   jobPage: (id: string) => fetch(`/api/jobs/${id}/page`).then(j<JobPage>),
   modelInfo: (id: string) => fetch(`/api/models/${id}`).then(j<{ id: string; name: string; dims: [number, number, number] }>),
   print: (id: string, timelapse = false) => post(`/api/jobs/${id}/print${timelapse ? "?timelapse=true" : ""}`).then(j<{ ok: boolean; started: boolean; file: string }>),

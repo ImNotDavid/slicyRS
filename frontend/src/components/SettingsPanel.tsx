@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Search } from "lucide-react";
 import type { Catalog, Field } from "../api";
+import { SETTING_HELP } from "../settingHelp";
 
 export type Mode = "basic" | "simple" | "advanced";
 const RANK: Record<Mode, number> = { basic: 0, simple: 1, advanced: 2 };
@@ -14,7 +15,8 @@ type Props = {
 };
 
 export default function SettingsPanel({ catalog, values, baseline, onChange }: Props) {
-  const [mode, setMode] = useState<Mode>("advanced");
+  const [mode, setMode] = useState<Mode>(() => { try { return (localStorage.getItem("settings.level") as Mode) || "simple"; } catch { return "simple"; } });
+  const changeMode = (m: Mode) => { setMode(m); try { localStorage.setItem("settings.level", m); } catch { /* not remembered */ } };
   const [tab, setTab] = useState(catalog.settings_schema[0].tab);
   const [query, setQuery] = useState("");
 
@@ -24,7 +26,7 @@ export default function SettingsPanel({ catalog, values, baseline, onChange }: P
   const active = tabs.find((t) => t.tab === tab) ?? tabs[0];
 
   const groups = q
-    ? tabs.flatMap((t) => t.groups.map((g) => ({ ...g, fields: g.fields.filter((f) => visible(f) && f.label.toLowerCase().includes(q)) })))
+    ? tabs.flatMap((t) => t.groups.map((g) => ({ ...g, fields: g.fields.filter((f) => `${f.label} ${SETTING_HELP[f.key] ?? ""}`.toLowerCase().includes(q)) })))
         .filter((g) => g.fields.length)
     : active.groups.map((g) => ({ ...g, fields: g.fields.filter(visible) })).filter((g) => g.fields.length);
 
@@ -33,7 +35,7 @@ export default function SettingsPanel({ catalog, values, baseline, onChange }: P
      <div className="settings-head">
       <div className="segmented" role="tablist">
         {(["basic", "simple", "advanced"] as Mode[]).map((m) => (
-          <button key={m} role="tab" aria-selected={mode === m} className={mode === m ? "on" : ""} onClick={() => setMode(m)}>
+          <button key={m} role="tab" aria-selected={mode === m} className={mode === m ? "on" : ""} onClick={() => changeMode(m)}>
             {m[0].toUpperCase() + m.slice(1)}
           </button>
         ))}
@@ -66,10 +68,12 @@ export default function SettingsPanel({ catalog, values, baseline, onChange }: P
 }
 
 function FieldRow({ f, value, edited, onChange }: { f: Field; value: Value; edited: boolean; onChange: (v: Value) => void }) {
+  const [open, setOpen] = useState(false);
+  const help = SETTING_HELP[f.key];
   const step = f.integer ? 1 : f.unit === "mm/s" ? 5 : f.unit === "mm" ? 0.01 : "any";
   return (
     <div className={"field" + (edited ? " edited" : "")}>
-      <span>{f.label}</span>
+      <span>{f.label}{help && <button className="help" aria-expanded={open} aria-label={`What is ${f.label}?`} onClick={() => setOpen(!open)}>?</button>}</span>
       {f.type === "bool" ? (
         <input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} />
       ) : f.type === "select" ? (
@@ -89,6 +93,7 @@ function FieldRow({ f, value, edited, onChange }: { f: Field; value: Value; edit
           {f.unit && <em>{f.unit}</em>}
         </div>
       )}
+      {open && <p className="help-text">{help}</p>}
     </div>
   );
 }

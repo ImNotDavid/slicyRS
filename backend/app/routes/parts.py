@@ -24,9 +24,9 @@ def _mine(model_id: str, user: dict[str, Any]) -> dict[str, Any]:
     return rec
 
 
-def _uses(model_id: str) -> list[dict[str, Any]]:
-    out = []
-    for j in store.jobs.all():
+def _uses(rec: dict[str, Any]) -> list[dict[str, Any]]:
+    model_id, out = rec["id"], []
+    for j in store.jobs.find(owner_id=rec.get("owner_id")):
         spec = j.get("spec") or {}
         ids = {spec.get("model_id"), j.get("model_id"), *[p.get("model_id") for p in spec.get("parts") or []]}
         if model_id in ids and not j.get("draft"):
@@ -48,15 +48,16 @@ def list_parts(q: str = "", folder: str | None = None, user: dict = User):
     """The person's own parts. `folder` is a folder id, "none" for parts in no folder, or empty for all."""
     t = q.strip().lower()
     jobs_by_model: dict[str, list] = {}
-    for j in store.jobs.all():
-        if j.get("draft") or j.get("owner_id") != user["id"]:
+    for j in store.jobs.find(owner_id=user["id"]):
+        if j.get("draft"):
             continue
         spec = j.get("spec") or {}
         for mid in {spec.get("model_id"), j.get("model_id"), *[p.get("model_id") for p in spec.get("parts") or []]} - {None}:
             jobs_by_model.setdefault(mid, []).append(j)
     out = []
-    for m in store.models.all():
-        if m.get("owner_id") != user["id"] or m.get("deleted"):
+    mine = store.models.find(owner_id=user["id"])
+    for m in mine:
+        if m.get("deleted"):
             continue
         if folder == "none" and m.get("folder_id"):
             continue
@@ -67,7 +68,7 @@ def list_parts(q: str = "", folder: str | None = None, user: dict = User):
         out.append(_public(m, jobs_by_model.get(m["id"], [])))
     folders = [f for f in store.folders.all() if f["owner_id"] == user["id"]]
     return {"parts": sorted(out, key=lambda p: -(p["last_used"] or p["created"] or 0)),
-            "folders": sorted(({"id": f["id"], "name": f["name"], "count": sum(1 for m in store.models.all()
+            "folders": sorted(({"id": f["id"], "name": f["name"], "count": sum(1 for m in mine
                                 if m.get("folder_id") == f["id"] and not m.get("deleted"))} for f in folders), key=lambda f: f["name"].lower())}
 
 
@@ -101,9 +102,8 @@ def rename_folder(fid: str, body: FolderIn, user: dict = User):
 def delete_folder(fid: str, user: dict = User):
     """Removes the folder only; its parts move to no folder."""
     _folder(fid, user)
-    for m in store.models.all():
-        if m.get("folder_id") == fid:
-            store.models.update(m["id"], folder_id=None)
+    for m in store.models.find(folder_id=fid):
+        store.models.update(m["id"], folder_id=None)
     store.folders.delete(fid)
     return {"ok": True}
 
@@ -126,7 +126,7 @@ def update_part(model_id: str, body: PartPatch, user: dict = User):
         _folder(body.folder_id, user)
         fields["folder_id"] = body.folder_id
     rec = store.models.update(model_id, **fields) if fields else store.models.get(model_id)
-    return _public(rec, _uses(model_id))  # type: ignore[arg-type]
+    return _public(rec, _uses(rec))  # type: ignore[arg-type]
 
 
 @router.delete("/api/parts/{model_id}")

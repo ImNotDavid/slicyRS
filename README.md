@@ -95,8 +95,8 @@ Besides slicing for a printer you pick (**SLICE**), a part can be **submitted to
 
 Every phase change is an event (`GET /api/jobs/{id}/events`, **History** in the Jobs list). **Bed state** (`occupied`, `clear`, `unknown`) is kept per
 printer: a running or finished print makes it `occupied`, a server restart makes it `unknown`, and the owner of the last print, an operator or an admin confirms it
-clear with a three-item checklist (Fleet page). Operators are chosen by an admin (Admin > Users). Admin > Pipeline holds the margins and delays and shows statistics
-(usage per user and printer, estimate accuracy, queue wait, pickup times met). Printing from the Print button is also blocked while a plate is `occupied`.
+clear: staff on the Fleet page (three checks, several printers at once if they like), an owner on their job's page (one tick: the plate is empty). Operators are chosen by an admin (Admin > Users). Admin > Pipeline holds the margins and delays and shows statistics
+(usage per user and printer, estimate accuracy, queue wait, pickup times met). **Print now** (starting a slice directly, ahead of the pool) needs the queue right (operators), a plate confirmed `clear`, and obeys the group's longest print.
 
 Slicing for the pool runs through a database task queue. By default the web process runs the workers itself (`SLICE_WORKERS`, default 2). For a separate worker,
 set `EMBED_WORKERS=0` on the web process and run `python -m app.worker` against the same data directory; a worker that dies mid-slice loses nothing (its task

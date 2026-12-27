@@ -13,16 +13,19 @@ import SettingsPanel from "./components/SettingsPanel";
 import SavedPresets from "./components/SavedPresets";
 import SupportControl, { SUPPORT_KEYS } from "./components/SupportControl";
 import { fmtTime } from "./format";
+import { loadDraft, saveDraft } from "./draft";
+import { poll } from "./poll";
 import SubmitModal from "./components/SubmitModal";
 
 type Value = number | string | boolean;
+const SUPPORT_AT = 15;                         // percent of the surface overhanging from which the guided view switches supports on
 const PLAY_SECONDS = 12;                       // a full run through the visible layers in the G-code playback
 // 2.5: rough wait before a printer could start this, for the printer menu
 const waitText = (s?: number | null) => (s == null ? "" : s < 300 ? " · free now" : ` · about ${s >= 3600 ? `${Math.floor(s / 3600)} h ${String(Math.round((s % 3600) / 60)).padStart(2, "0")}` : Math.round(s / 60) + " min"} wait`);
 const hex = (n: number) => "#" + n.toString(16).padStart(6, "0");
 
-export default function App({ user, reuseRequest, onReused, partRequest, onPartLoaded }: {
-  user: User; reuseRequest: JobPage | null; onReused: () => void;
+export default function App({ user, active, onSubmitted, reuseRequest, onReused, partRequest, onPartLoaded }: {
+  user: User; active: boolean; onSubmitted: (jobId: string) => void; reuseRequest: JobPage | null; onReused: () => void;
   partRequest: { id: string; add: boolean } | null; onPartLoaded: () => void;
 }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -35,14 +38,13 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
   const [loaded, setLoaded] = useState<LoadedMaterial[] | null>(null);
   const [colour, setColour] = useState<string | null>(null);
   useEffect(() => {
-    const get = () => api.loadedFilament().then(setLoaded).catch(() => {});
-    get(); const t = setInterval(get, 30000); return () => clearInterval(t);
-  }, []);
+    if (active) return poll(() => { api.loadedFilament().then(setLoaded).catch(() => {}); }, 30000);
+  }, [active]);
   const colours = loaded?.find((m) => m.material === filament)?.colours ?? [];
   useEffect(() => {
     if (!loaded) return;
     if (loaded.length && !loaded.some((m) => m.material === filament)) { setFilament(loaded[0].material); return; }
-    if (!colours.some((c) => c.colour === colour)) setColour(colours[0]?.colour ?? null);
+    if (!(colour === "any" && colours.length) && !colours.some((c) => c.colour === colour)) setColour(colours[0]?.colour ?? null);
   }, [loaded, filament]); // eslint-disable-line react-hooks/exhaustive-deps
   const noFilament = loaded !== null && !colour;
   const colourPicker = (
@@ -52,6 +54,8 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
           title={`Loaded on ${c.printers.join(", ")}`} onClick={() => setColour(c.colour)}>
           <i className="dot-swatch" style={{ background: c.colour }} aria-hidden="true" />{colourName(c.colour)}</button>
       ))}
+      {colours.length > 1 && <button role="radio" aria-checked={colour === "any"} className={"chip" + (colour === "any" ? " on" : "")} title="Whatever is loaded: usually the quickest"
+        onClick={() => setColour("any")}>Any colour</button>}
     </div>
   );
   const noFilamentNote = <p className="form-error">No filament is loaded in a printer you can use right now (or the printers are offline). Ask an operator to load some, then try again.</p>;
@@ -68,7 +72,15 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
   const [tool, setTool] = useState<"move" | "rotate" | "scale" | null>(null);
   const [pickFace, setPickFace] = useState(false);
   const [showOverhang, setShowOverhang] = useState(false);
-  const [overhangPercent, setOverhangPercent] = useState<number | null>(null);
+  // the share of each part's surface that needs support as it is turned now (an estimate); null while it is being worked out
+  const [overhangs, setOverhangs] = useState<Record<string, number>>({});
+  const onOverhang = useCallback((pct: number | null) => { if (pct != null) setOverhangs((o) => ({ ...o, [selectedRef.current]: pct })); }, []);
+  const selectedRef = useRef("");
+  selectedRef.current = selectedPart?.uid ?? "";
+  const overhangPercent = selectedPart ? overhangs[selectedPart.uid] ?? null : null;
+  const worstOverhang = Math.max(0, ...parts.map((p) => overhangs[p.uid] ?? 0));
+  const supportTouched = useRef(false);                  // once the person decides about supports, the guided view leaves them alone
+  const [autoSupport, setAutoSupport] = useState(false);
   const [features, setFeatures] = useState<FeatureInfo[]>([]);
   const [hidden, setHidden] = useState<string[]>([]);
   const [travel, setTravel] = useState(false);
@@ -91,8 +103,9 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
   const setWorkflow = (w: "guided" | "full") => { setWorkflowState(w); try { localStorage.setItem("workflow", w); } catch { /* not remembered */ } };
   const [step, setStep] = useState(1);
   const criticalTouched = useRef(false);                 // once the person sets it themselves, the guided default stops applying
-  const [sliceSig, setSliceSig] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [uploading, setBusy] = useState(false);
+  const [slicing, setSlicing] = useState(false);
+  const busy = uploading || slicing;
   const [message, setMessage] = useState<{ kind: "error" | "ok"; text: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const addInput = useRef<HTMLInputElement>(null);
@@ -101,15 +114,21 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
 
   useEffect(() => {
     api.catalog().then((c) => { setCatalog(c); setSettings(c.preset_defaults["0.20mm Standard"]); }).catch((e) => setMessage({ kind: "error", text: e.message }));
-    refreshPrinters();
-    const t = setInterval(refreshPrinters, 5000);
-    return () => clearInterval(t);
-  }, [refreshPrinters]);
+  }, []);
+  useEffect(() => { if (active) return poll(refreshPrinters, 5000); }, [active, refreshPrinters]);
 
   // the guided view starts with "support critical regions only" on: fewer supports, less to clean up
   useEffect(() => {
     if (workflow === "guided" && catalog && !criticalTouched.current) setSettings((s) => (s.support_critical_regions_only ? s : { ...s, support_critical_regions_only: true }));
   }, [workflow, catalog, preset]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // guided view: a part that clearly needs supports gets them, and says so; the person can still switch them off
+  useEffect(() => {
+    if (workflow !== "guided" || supportTouched.current || !catalog) return;
+    const need = worstOverhang >= SUPPORT_AT;
+    if (need && !settings.enable_support) { setSettings((s) => ({ ...s, enable_support: true })); setAutoSupport(true); }
+    if (!need && autoSupport) { setSettings((s) => ({ ...s, enable_support: false })); setAutoSupport(false); }
+  }, [workflow, worstOverhang, settings.enable_support, autoSupport, catalog]);
 
   const changePreset = (id: string) => {
     setGoal(null);
@@ -143,17 +162,19 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
   useEffect(() => { if (keepSettingsOnce.current) { keepSettingsOnce.current = false; return; } if (goal && catalog) applyGoal(goal, filament); }, [filament]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Re-run printer assignment whenever the part, material, transform or fleet changes.
-  const fleetKey = JSON.stringify(printers.map((p) => [p.id, p.status.state, p.queue_depth, p.status.ams]));
+  const fleetKey = JSON.stringify(printers.map((p) => [p.id, p.status.state, p.queue_depth, p.bed?.state, p.status.ams]));
   useEffect(() => {
     if (!parts.length) { setAssignment(null); return; }
     const t = setTimeout(() => {
-      api.assign(plateSpec(parts), filament, nozzle).then(setAssignment).catch((e) => setMessage({ kind: "error", text: e.message }));
+      api.assign(plateSpec(parts), filament, nozzle, colour).then(setAssignment).catch((e) => setMessage({ kind: "error", text: e.message }));
     }, 200);
     return () => clearTimeout(t);
-  }, [parts, filament, fleetKey, nozzle]);
+  }, [parts, filament, colour, fleetKey, nozzle]);
 
   // Any input change invalidates the previous slice.
-  useEffect(() => { setJob(null); setGcode(null); setMode("prepare"); }, [parts, filament, preset, settings, manualPrinter]);
+  const sliceRun = useRef(0);
+  const [sliceError, setSliceError] = useState("");
+  useEffect(() => { sliceRun.current++; setSlicing(false); setSliceError(""); setJob(null); setGcode(null); setMode("prepare"); }, [parts, filament, colour, preset, settings, manualPrinter]);
 
   const chosenId = manualPrinter || assignment?.chosen || "";
   const chosen = assignment?.candidates.find((c) => c.printer_id === chosenId);
@@ -166,6 +187,7 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
     setBusy(true); setMessage(null);
     try {
       const p = newPart(await api.upload(file));
+      supportTouched.current = false;
       setParts([p]); setSelectedUid(p.uid); setManualPrinter("");
     } catch (e) { setMessage({ kind: "error", text: (e as Error).message }); }
     setBusy(false);
@@ -226,7 +248,7 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
         if (partRequest.add && parts.length) {
           if (parts.length >= MAX_PARTS) setMessage({ kind: "error", text: `A plate holds at most ${MAX_PARTS} parts` });
           else { setSelectedUid(p.uid); await arrangeAll([...parts, p]); }
-        } else { setParts([p]); setSelectedUid(p.uid); setManualPrinter(""); setStep(1); }
+        } else { supportTouched.current = false; setParts([p]); setSelectedUid(p.uid); setManualPrinter(""); setStep(1); }
         setMessage({ kind: "ok", text: `${m.name} ${partRequest.add && parts.length ? "added to the plate" : "opened"}` });
       } catch (e) { setMessage({ kind: "error", text: (e as Error).message }); }
       onPartLoaded();
@@ -239,7 +261,7 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
     const r = reuseRequest;
     (async () => {
       if (r.filament !== filament) keepSettingsOnce.current = true;
-      criticalTouched.current = true;      // the job's own support choices win over the guided default
+      criticalTouched.current = true; supportTouched.current = true;      // the job's own support choices win over the guided default
       setFilament(r.filament); setPreset(r.preset); setGoal(r.goal?.id ?? null);
       setSettings({ ...catalog.preset_defaults[r.preset], ...r.settings });
       setJob(null); setGcode(null); setMode("prepare");
@@ -259,20 +281,23 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
 
   const slice = async () => {
     if (!model) return;
-    setBusy(true); setMessage(null);
+    const run = ++sliceRun.current;                       // a change to the plate while slicing makes this run out of date
+    const current = () => run === sliceRun.current;
+    setSlicing(true); setMessage(null); setSliceError("");
     try {
-      let j = await api.slice({ ...plateSpec(parts), filament, preset, settings, goal, printer_id: manualPrinter || undefined });
-      setJob(j);
-      while (j.state === "slicing") {
+      let j = await api.slice({ ...plateSpec(parts), filament, colour, preset, settings, goal, printer_id: manualPrinter || undefined });
+      while (j.state === "slicing" && current()) {
+        setJob(j);
         await new Promise((r) => setTimeout(r, 800));
         j = await api.job(j.id);
       }
+      if (!current()) return;
       if (j.state === "failed") throw new Error(j.error ?? "Slicing failed");
-      setJob(j);
-      setGcode(await fetch(gcodeUrl(j.id)).then((r) => r.text()));
-      setMode("preview");
-    } catch (e) { setMessage({ kind: "error", text: (e as Error).message }); }
-    setBusy(false);
+      const text = await fetch(gcodeUrl(j.id)).then((r) => r.text());
+      if (!current()) return;
+      setJob(j); setGcode(text); setMode("preview");
+    } catch (e) { if (current()) { setSliceError((e as Error).message); setMessage({ kind: "error", text: (e as Error).message }); } }
+    if (current()) setSlicing(false);
   };
 
   const orientTo = async (mode: "flat" | "auto" | "face", normal?: [number, number, number]) => {
@@ -334,13 +359,39 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
   }, [playing]);
 
   useEffect(() => { if (workflow === "guided" && step <= 2) setMode("prepare"); }, [step, workflow]);
-  useEffect(() => { if (!parts.length) setStep(1); }, [parts.length]);
+  useEffect(() => { if (!parts.length && restored.current) setStep(1); }, [parts.length]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {                        // the review step slices by itself: seeing the result is the point of it
+    if (workflow !== "guided" || step !== 3 || !active || job || busy || sliceError || overlapPairs.length || !assignment?.chosen) return;
+    const t = setTimeout(slice, 300);      // lets a change to the plate settle first
+    return () => clearTimeout(t);
+  }, [workflow, step, active, job, busy, sliceError, overlapPairs.length, assignment?.chosen, parts, filament, colour, preset, settings]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // keep the plate in this browser, so a refresh or a new sign-in does not lose it
+  const restored = useRef(false);
+  useEffect(() => {
+    if (!catalog || restored.current) return;
+    const d = reuseRequest || partRequest ? null : loadDraft(user.id);
+    if (!d || !catalog.preset_defaults[d.preset]) { restored.current = true; return; }
+    Promise.all(d.parts.map((p) => api.modelInfo(p.model.id).then(() => p).catch(() => null))).then((found) => {
+      restored.current = true;
+      const still = found.filter((p): p is Part => !!p);
+      if (!still.length) return;
+      if (d.filament !== filament) keepSettingsOnce.current = true;
+      criticalTouched.current = true; supportTouched.current = true;
+      setFilament(d.filament); setColour(d.colour); setPreset(d.preset); setGoal(d.goal); setSettings(d.settings);
+      setParts(still); setSelectedUid(still[0].uid); setStep(Math.min(d.step, 2));
+    });
+  }, [catalog]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!restored.current) return;
+    const t = setTimeout(() => saveDraft(user.id, { parts, filament, colour, preset, goal, settings, step }), 400);
+    return () => clearTimeout(t);
+  }, [parts, filament, colour, preset, goal, settings, step, user.id]);
 
   const onLayerCount = useCallback((n: number) => { setLayerCount(n); setLayerRange([0, Math.max(0, n - 1)]); }, []);
 
   if (!catalog) return <div className="loading">{message?.text ?? "Loading…"}</div>;
 
-  const currentSig = JSON.stringify([plateSpec(parts), filament, preset, settings, manualPrinter]);
   const dims = assignment?.dims ?? model?.dims;
   const ready = job?.state === "done";
 
@@ -357,7 +408,7 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
           </div>
         ) : null}
 
-        {showOverhang && overhangPercent != null && mode === "prepare" && model && (
+        {showOverhang && overhangPercent != null && mode === "prepare" && model && workflow === "full" && (
           <div className="card checks" role="status">
             <p className={overhangPercent >= 15 ? "form-error" : "muted"}>
               {overhangPercent < 0.5 ? "No faces need support at this orientation (estimate)."
@@ -383,7 +434,7 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
             <option value="">{!model ? "Auto: open a model first" : assignment?.chosen ? "Auto (recommended)" : "Auto: none eligible"}</option>
             {assignment?.candidates.map((c) => (
               <option key={c.printer_id} value={c.printer_id} disabled={!c.eligible}>
-                {c.name} ({c.model}){c.eligible ? waitText(c.wait_s) : ` — ${c.blockers[0] ?? "not eligible"}`}
+                {c.name} ({c.model}){c.eligible ? (c.bed !== "clear" && (c.wait_s ?? 0) < 300 ? " · plate needs checking" : waitText(c.wait_s)) : ` — ${c.blockers[0] ?? "not eligible"}`}
               </option>
             ))}
           </select>
@@ -405,7 +456,7 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
     <>
         <div className="card">
           <div className="printer-head">
-            <div className="spool" style={{ background: colour ?? chosenPrinter?.status.ams?.find((s) => s.slot === chosen?.loaded_slot)?.color ?? "#2f6bff" }} />
+            <div className="spool" style={{ background: (colour === "any" ? null : colour) ?? chosenPrinter?.status.ams?.find((s) => s.slot === chosen?.loaded_slot)?.color ?? "#2f6bff" }} />
             <div>
               <strong>{filament}</strong>
               <div className="muted">{catalog.filaments[filament].nozzle}° / {catalog.filaments[filament].bed}°
@@ -416,6 +467,7 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
             {(loaded ?? []).map((m) => <option key={m.material} value={m.material}>{catalog.filaments[m.material]?.orca ?? m.material}</option>)}
           </select>
           <select className="row-select" value={colour ?? ""} onChange={(e) => setColour(e.target.value)} aria-label="Colour (loaded in the pool now)">
+            {colours.length > 1 && <option value="any">Any colour (usually the quickest)</option>}
             {colours.map((c) => <option key={c.colour} value={c.colour}>{colourName(c.colour)} ({c.colour}) · {c.printers.join(", ")}</option>)}
           </select>
           {noFilament && noFilamentNote}
@@ -461,9 +513,9 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
   );
 
   const STEPS = ["Model", "Goal", "Review", "Submit"];
-  const canStep = (n: number) => n === 1 || (n >= 2 && !!model);
-  const stale = !!job && sliceSig !== currentSig;
-  const sliceNow = () => { setSliceSig(currentSig); slice(); };
+  // the last step opens once the person has seen the sliced result, or when it cannot be shown (every printer that fits is out for now)
+  const nobody = !!assignment && !assignment.chosen;
+  const canStep = (n: number) => n === 1 || (n < 4 && !!model) || (n === 4 && !!model && !overlapPairs.length && (ready || !!sliceError || nobody));
   const guidedPanel = (
     <>
       {step === 1 && (
@@ -476,6 +528,13 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
       {step === 2 && (
         <>
           <div className="step-head"><span className="lbl">Step 2 of 4</span><h2>What do you need?</h2><p className="muted">Pick a goal and material. We set layer height, walls and infill for you.</p></div>
+          {autoSupport && !!settings.enable_support && (
+            <p className="notice info" role="status">Supports are on, because about {Math.round(worstOverhang)}% of this part would hang in the air. You peel them off after printing.</p>
+          )}
+          {!settings.enable_support && worstOverhang >= SUPPORT_AT && (
+            <p className="notice warning" role="status">About {Math.round(worstOverhang)}% of this part hangs in the air and supports are off, so it will probably fail.
+              <button className="mini" onClick={() => setSettings((s) => ({ ...s, enable_support: true }))}>Switch supports on</button></p>
+          )}
           {goalsBlock}
           <section className="support-ctl" aria-label="Material and nozzle">
             <div className="lbl">Material</div>
@@ -487,38 +546,35 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
             {loaded === null && <p className="muted">Checking what is loaded in the printers…</p>}
             {noFilament && noFilamentNote}
             {colours.length > 0 && <><div className="lbl">Colour</div>{colourPicker}
-              <p className="muted small-text">Only what is loaded in the printers right now. Your print goes to a printer with this colour loaded.</p></>}
-            <p className="muted">{catalog.filaments[filament].nozzle}° nozzle, {catalog.filaments[filament].bed}° bed{catalog.filaments[filament].enclosed ? ", needs an enclosed printer" : ""}</p>
-            <div className="lbl">Nozzle</div>
+              <p className="muted small-text">Only what is loaded in the printers right now. Need something else? Ask an operator to load it.</p></>}
+            {fleetNozzles.length > 1 && <><div className="lbl">Nozzle</div>
             <div className="chips" role="radiogroup" aria-label="Nozzle size">
               {fleetNozzles.map((n) => (
                 <button key={n} role="radio" aria-checked={nozzle === n} className={"chip" + (nozzle === n ? " on" : "")} onClick={() => changeNozzle(n)}>{n} mm</button>
               ))}
             </div>
-            <p className="muted">Only sizes fitted to a connected printer are offered.</p>
+            <p className="muted">0.4 mm suits most parts. Smaller is finer and slower.</p></>}
           </section>
-          <SupportControl settings={settings} onChange={(k, v) => { if (k === "support_critical_regions_only") criticalTouched.current = true; setSettings((st) => ({ ...st, [k]: v })); }} showOverhang={showOverhang}
+          <SupportControl settings={settings} onChange={(k, v) => { if (k === "support_critical_regions_only") criticalTouched.current = true; supportTouched.current = true; setAutoSupport(false); setSettings((st) => ({ ...st, [k]: v })); }} showOverhang={showOverhang}
             onToggleOverhang={() => setShowOverhang(!showOverhang)} overhangPercent={overhangPercent} />
           <button className="mini wide" onClick={() => setWorkflow("full")}>Open all settings</button>
         </>
       )}
       {step === 3 && (
         <>
-          <div className="step-head"><span className="lbl">Step 3 of 4</span><h2>Check the result</h2><p className="muted">Slice it to see the real layers, time and supports before you send it.</p></div>
-          {printerCard}
-          <button className="btn primary big" disabled={!model || busy || overlapPairs.length > 0 || (!assignment?.chosen && !manualPrinter)} onClick={sliceNow}>
-            <Play size={14} /> {busy && job?.state === "slicing" ? "SLICING…" : job && !stale ? "SLICE AGAIN" : "SLICE"}
-          </button>
+          <div className="step-head"><span className="lbl">Step 3 of 4</span><h2>Check the result</h2><p className="muted">This is how the printer will build it, layer by layer. Drag the slider beside the part to look inside.</p></div>
+          {slicing && <p className="muted" role="status">Working out the layers…</p>}
+          {sliceError && <><p className="form-error" role="alert">{sliceError}</p><button className="btn" onClick={slice}>Try again</button></>}
+          {nobody && !ready && <><p className="form-error">No printer can start this right now, so there is no preview. You can still send it: it waits until one can.</p>
+            <ul className="why bad">{[...new Set(assignment!.candidates.flatMap((c) => c.blockers))].slice(0, 4).map((b) => <li key={b}>{b}</li>)}</ul></>}
           {job && ready && (
             <dl className="review-facts">
-              <dt>Printer</dt><dd>{job.printer_name ?? "—"}</dd>
-              <dt>Time</dt><dd>{fmtTime(job.stats?.time_s)}</dd>
+              <dt>Print time</dt><dd>{fmtTime(job.stats?.time_s)}</dd>
               <dt>Filament</dt><dd>{filament}{job.stats?.filament_g != null ? ` · ${job.stats.filament_g} g` : ""}</dd>
               <dt>Layers</dt><dd>{job.stats?.layers ?? "—"}</dd>
             </dl>
           )}
-          {stale && <p className="form-error">You changed something since this slice. Slice again to refresh the preview.</p>}
-          {showOverhang && overhangPercent != null && <p className="muted">Overhang estimate: about {Math.round(overhangPercent)}% needs support.</p>}
+          {!settings.enable_support && worstOverhang >= SUPPORT_AT && <p className="notice warning">Supports are off, but about {Math.round(worstOverhang)}% of this part hangs in the air. Go back one step to switch them on.</p>}
           <button className="mini wide" onClick={() => setWorkflow("full")}>Open all settings</button>
         </>
       )}
@@ -527,7 +583,9 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
           <div className="step-head"><span className="lbl">Step 4 of 4</span><h2>Send it</h2><p className="muted">The pool picks the first free printer that fits. Nothing is queued until you press the button.</p></div>
           <dl className="review-facts">
             <dt>Part</dt><dd>{plateName}</dd>
-            <dt>Material</dt><dd>{colour ? `${colourName(colour)} ` : ""}{filament}, {nozzle} mm nozzle</dd>
+            <dt>Material</dt><dd>{colour === "any" ? `${filament}, any colour` : `${colour ? `${colourName(colour)} ` : ""}${filament}`}{fleetNozzles.length > 1 ? `, ${nozzle} mm nozzle` : ""}</dd>
+            {job && ready && <><dt>Print time</dt><dd>{fmtTime(job.stats?.time_s)}</dd></>}
+            <dt>Supports</dt><dd>{settings.enable_support ? "Yes" : "None"}</dd>
             <dt>Goal</dt><dd>{goal ? catalog.goals.find((g) => g.id === goal)?.name : "Custom settings"}</dd>
           </dl>
           <button className="btn primary big" disabled={!model || busy || overlapPairs.length > 0 || !colour} onClick={() => setModal("submit")}>SUBMIT TO POOL</button>
@@ -569,8 +627,6 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
         </div>
         {workflow === "full" ? (
           <>
-        <div className="card select-card"><span className="engine">{catalog.engine}</span><ChevronDown size={18} /></div>
-
             {modelBlock}
             {printerCard}
             {filamentCard}
@@ -584,7 +640,7 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
         <Viewport parts={viewParts} selectedUid={selectedPart?.uid ?? null} onSelect={setSelectedUid} onOverlap={setOverlapPairs} bed={bed} gcode={gcode} mode={mode}
           layerRange={layerRange} onLayerCount={onLayerCount} fitSignal={fitSignal}
           pickFace={pickFace} onPickFace={(n) => { setPickFace(false); orientTo("face", n); }}
-          overhangAngle={showOverhang && mode === "prepare" ? (Number(settings.support_threshold_angle) || 45) : null} onOverhang={setOverhangPercent}
+          overhangAngle={mode === "prepare" ? (Number(settings.support_threshold_angle) || 45) : null} showOverhang={showOverhang} onOverhang={onOverhang}
           hiddenFeatures={hidden} showTravel={travel} progress={progress} onFeatures={setFeatures}
           moveMode={tool === "move" && mode === "prepare"}
           onMove={(uid, position) => setParts((ps) => ps.map((x) => (x.uid === uid ? { ...x, transform: { ...x.transform, position } } : x)))} />
@@ -722,15 +778,16 @@ export default function App({ user, reuseRequest, onReused, partRequest, onPartL
               <Play size={14} /> {busy && job?.state === "slicing" ? "SLICING…" : "SLICE"}
             </button>
             <button className="btn" disabled={!model || busy || overlapPairs.length > 0 || !colour} onClick={() => setModal("submit")} title="Let the system choose a printer and when">SUBMIT TO POOL</button>
-            <label className="lapse-toggle" title="Record a timelapse of this print"><input type="checkbox" checked={lapse} onChange={(e) => setLapse(e.target.checked)} disabled={!ready || job?.printed} /> Timelapse</label>
-            <button className="btn go" disabled={!ready || busy || job?.printed} onClick={print}>{job?.printed ? "SENT" : "PRINT"}</button>
+            {user.can?.queue && <>{printers.some((p) => p.timelapse) && <label className="lapse-toggle" title="Record a timelapse of this print"><input type="checkbox" checked={lapse} onChange={(e) => setLapse(e.target.checked)} disabled={!ready || job?.printed} /> Timelapse</label>}
+            <button className="btn go" disabled={!ready || busy || job?.printed} onClick={print} title="Operators: start it now on this printer, ahead of the pool">{job?.printed ? "SENT" : "PRINT NOW"}</button></>}
           </>}
         </div>
       </main>
 
       {modal === "submit" && model && <SubmitModal user={user} spec={{ ...plateSpec(parts), filament, preset, settings, goal, colour }} onClose={() => setModal(null)}
         onDone={(j) => {
-          setModal(null); setMessage({ kind: "ok", text: j.phase === "awaiting_approval" ? `${j.name} needs approval because ${j.approval?.reasons.join(" and ")}. A group operator has been told; it joins the pool once approved. Follow it under Jobs.` : `${j.name} is in the print pool. Follow it under Jobs.` }); }} />}
+          setModal(null); setParts([]); setSelectedUid(null); setOverhangs({}); saveDraft(user.id, { parts: [], filament, colour, preset, goal, settings, step: 1 });   // sent: a clean plate, so it cannot be sent twice by mistake
+          onSubmitted(j.id); }} />}
     </div>
   );
 }

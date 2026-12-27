@@ -68,10 +68,11 @@ def _startup() -> None:
     links.sync()
     sessions.purge_expired()
     outcomes.sweep()
-    bedstate.reset_all()   # after a restart nothing is known about any build plate
+    restarted = bedstate.reset_all()   # after a restart nothing is known about any build plate
     worker.start_embedded(int(os.environ.get("EMBED_WORKERS", str(MAX_WORKERS))))
     allocator.start_background(float(os.environ.get("ALLOCATOR_INTERVAL_S", "5")))
     retention.start_background()
+    bedstate.tell_after_restart(restarted)
 
 
 for _router in (auth.router, gateways.router, catalog.router, models.router, printers.router, admin.router, notifications.router, home.router, parts.router, filament_routes.router, groups_routes.router, jobpage.router, queue_routes.router, approval_routes.router, jobs.router):

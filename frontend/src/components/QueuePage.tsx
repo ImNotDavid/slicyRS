@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type DragEvent } from "react"
 import { ArrowDown, ArrowUp, X } from "lucide-react";
 import { api, type QueueCard, type QueueLane } from "../api";
 import { fmtTime } from "../format";
+import { poll } from "../poll";
 import LiveProgress from "./LiveProgress";
 
 const when = (t: number) => new Date(t * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
@@ -17,9 +18,7 @@ export default function QueuePage({ onOpenJob }: { onOpenJob: (id: string) => vo
   const dragging = useRef(false);
   const load = useCallback(() => api.queueBoard().then((q) => setLanes(q.lanes)).catch((e) => setErr(e.message)), []);
   useEffect(() => {
-    load();
-    const t = setInterval(() => { if (!dragging.current) load(); }, 5000);
-    return () => clearInterval(t);
+    return poll(() => { if (!dragging.current) load(); }, 5000);
   }, [load]);
   useEffect(() => { if (!msg) return; const t = setTimeout(() => setMsg(""), 5000); return () => clearTimeout(t); }, [msg]);
 
@@ -90,7 +89,7 @@ export default function QueuePage({ onOpenJob }: { onOpenJob: (id: string) => vo
           <div className="t"><h2>{isPool ? "Pool" : lane.name}</h2>
             <span className={"pill " + (isPool ? "pooled" : lane.unavailable ? "offline" : (lane.state ?? "offline").toLowerCase())}>{isPool ? `${lane.jobs.length} waiting` : lane.unavailable ? "Out of service" : lane.state ?? "unknown"}</span></div>
           <div className="sub">{isPool ? "Goes to the first free printer that fits, in this order." :
-            `${lane.model} · ${lane.nozzle_mm} mm · ${lane.unavailable ?? (lane.bed === "occupied" ? "plate needs clearing" : waitText(lane.wait_s) || "")}`}</div>
+            `${lane.model} · ${lane.nozzle_mm} mm · ${lane.unavailable ?? (lane.bed !== "clear" && !lane.now && (lane.wait_s ?? 0) < 300 ? (lane.bed === "occupied" ? "plate needs clearing" : "plate needs checking") : waitText(lane.wait_s) || "")}`}</div>
         </div>
         <div className={"qlist" + (over === lane.id ? (why ? " bad" : " over") : "")}
           onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = why ? "none" : "move"; if (over !== lane.id) setOver(lane.id); }}

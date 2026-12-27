@@ -56,7 +56,7 @@ def test_a_chosen_colour_goes_to_the_printer_that_has_it_and_its_tray(client, fl
     store.jobs.update(other, colour="#00ff00")
     allocator.assign_pool()
     assert store.jobs.get(other)["phase"] == "pooled"
-    assert "does not have PLA in the chosen colour loaded" in allocator.waiting_reason(store.jobs.get(other))
+    assert "No printer in service has green PLA loaded" in allocator.waiting_reason(store.jobs.get(other))
     for x in (jid, other):
         store.jobs.delete(x)
 

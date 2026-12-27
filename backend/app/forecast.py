@@ -55,18 +55,24 @@ def predict(job: dict[str, Any], now: float | None = None) -> dict[str, Any]:
     printers = [p for p in printers if G.printer_allows(p, G.job_group(job))]   # 3.0: printers limited to other groups
     if job.get("pinned_printer"):                       # lined up for one printer by staff (2.2)
         printers = [p for p in printers if p["id"] == job["pinned_printer"]] or printers
+    # the printers the allocator could really use come first: in service, reachable and holding the chosen colour
+    from .upkeep import unavailable
+    colour = job.get("colour") if (job.get("colour") or "any") != "any" else None
+    ready = [p for p in printers if not unavailable(p) and ((p.get("status") or {}).get("state", "OFFLINE") not in ("OFFLINE", "ERROR"))
+             and (not colour or assign.loaded_slot(p.get("status") or {}, job["filament"], colour) is not None)]
+    printers = ready or printers
     if not printers:
         return {"feasible": False, "earliest_finish": None, "jobs_ahead": 0, "printer_id": None, "printer_name": None}
 
-    jobs = store.jobs.all()
+    jobs = store.jobs.find(phase=["pooled", *HOLDING])
     free_at: dict[str, float] = {}
     for p in printers:
         st = p.get("status") or {}
         t = now
         if st.get("state") in BUSY:
             t += float(st.get("remaining_min") or 0) * 60
-        for j in jobs:                                   # work already committed to this printer
-            if (j.get("printer_id") == p["id"] and j.get("phase") in HOLDING and j["id"] != job["id"]
+        for j in jobs:                                   # work already committed to this printer (a Workspace preview slice is not)
+            if (j.get("printer_id") == p["id"] and j.get("phase") in HOLDING and j.get("pooled") and j["id"] != job["id"]
                     and not _same_plate(j, job) and not j.get("batch_lead")):
                 t += estimate_s(j) + margin
         free_at[p["id"]] = t
@@ -82,11 +88,14 @@ def predict(job: dict[str, Any], now: float | None = None) -> dict[str, Any]:
             free_at[best["id"]] += estimate_s(j) + margin
             counted += 1
 
-    best = min(printers, key=lambda p: free_at[p["id"]])
+    def unchecked(p: dict[str, Any]) -> bool:          # idle, but it cannot start until someone confirms its plate is empty
+        return (p.get("status") or {}).get("state") not in BUSY and (p.get("bed") or {}).get("state", "unknown") != "clear"
+    best = min(printers, key=lambda p: (free_at[p["id"]], unchecked(p)))
     padded = estimate_s(job) * (1 + cfg["estimate_buffer_pct"] / 100)
     finish = free_at[best["id"]] + padded + margin
     return {"feasible": True, "earliest_finish": finish, "earliest_start": free_at[best["id"]], "jobs_ahead": counted, "printer_id": best["id"],
-            "printer_name": best["name"], "estimate_s": estimate_s(job)}
+            "printer_name": best["name"], "estimate_s": estimate_s(job),
+            "plate_check": unchecked(best) and free_at[best["id"]] <= now, "in_service": bool(ready)}
 
 
 def pickup_check(job: dict[str, Any], pickup_by: float | None, now: float | None = None) -> dict[str, Any]:

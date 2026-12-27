@@ -6,6 +6,7 @@ export const COLOURS: [string, string][] = [["Black", "#111111"], ["White", "#f4
 const rgb = (hex: string) => { const n = parseInt(hex.replace("#", "").slice(0, 6).padEnd(6, "0"), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
 
 export function colourName(hex: string): string {
+  if (hex === "any") return "Any colour";
   const [r, g, b] = rgb(hex);
   let best = COLOURS[0][0], d = Infinity;
   for (const [name, h] of COLOURS) {

@@ -32,14 +32,15 @@ def start(job: dict[str, Any], bundle: Path, actor: dict[str, Any] | None, requi
     bed = bedstate.get(printer)["state"]
     if bed == "occupied" or (require_clear and bed != "clear"):
         raise PrintBlocked(409, f"The build plate on {printer['name']} has not been confirmed clear. "
-                                f"Remove the previous print, then confirm the plate is clear on the Fleet page.")
+                                f"Remove the previous print, then confirm the plate is clear (its owner on the job's page, an operator on the Fleet page).")
     link = adapter.get(job["printer_id"])
     if link is None:
         raise PrintBlocked(409, "This printer has no live connection (an admin must add its IP, serial and access code); "
                                 "download the file and print from SD instead")
     who = actor["email"] if actor else "allocator"
     from . import plates
-    want_timelapse = any(j.get("timelapse") for j in plates.jobs_on_plate(job))     # 2.8: recorded only when an owner asked
+    from . import camera
+    want_timelapse = camera.timelapse_supported(printer) and any(j.get("timelapse") for j in plates.jobs_on_plate(job))     # 2.8: recorded only when an owner asked
     before: list[str] = []
     if want_timelapse and hasattr(link, "list_timelapses"):
         try:

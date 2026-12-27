@@ -54,10 +54,10 @@ def check(mesh: trimesh.Trimesh, repairs: list[str]) -> list[dict[str, str]]:
     m = orient.measure(mesh, np.eye(3))
     if m["overhang_percent"] >= 15:
         out.append({"level": "warn", "text": f"About {m['overhang_percent']:.0f}% of the surface overhangs steeply and will need supports in this "
-                                              "orientation. Try Auto-orient under Rotate."})
+                                              "orientation. Try Auto-orient (the sparkles button beside the model), or switch supports on in the next step."})
     elif m["contact_mm2"] < 20 and dims.min() >= SMALL_MM:
         out.append({"level": "warn", "text": f"Only {m['contact_mm2']:.0f} mm² of the part touches the bed, so it may not stick. Try Lay flat or Auto-orient "
-                                              "under Rotate, or add a brim."})
+                                              "(the buttons beside the model), or add a brim."})
     return out
 
 

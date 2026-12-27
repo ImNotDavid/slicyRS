@@ -7,7 +7,7 @@ the filament already loaded win, and small parts don't hog large printers.
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import plate_compat
+from . import colours, plate_compat
 from . import profiles
 from .catalog import DEFAULT_BED_TYPE, DEFAULT_NOZZLE, FILAMENTS, PRINTER_MODELS
 from .config import SLICER_MODE
@@ -108,7 +108,7 @@ def evaluate(printer: dict[str, Any], size: tuple[float, float, float], filament
     slot = loaded_slot(status, filament, want)
     if want and slot is None and not printer.get("assume_available"):
         c.eligible = False
-        c.blockers.append(f"{filament} in {want} is not loaded")
+        c.blockers.append(f"{colours.name(want).capitalize()} {filament} is not loaded")
     if not c.eligible:
         return c
 
@@ -120,6 +120,9 @@ def evaluate(printer: dict[str, Any], size: tuple[float, float, float], filament
     elif state == "ERROR" or state == "FAILED":
         score -= 60
         c.reasons.append(f"Printer reports {state.lower()}")
+    elif (printer.get("bed") or {}).get("state", "clear") != "clear":     # idle, but someone has to look at the plate first
+        score -= 30
+        c.reasons.append("Idle, but its plate has to be checked before it can start")
     else:
         c.reasons.append("Idle and ready")
 

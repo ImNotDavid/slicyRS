@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { X } from "lucide-react";
+import Modal from "./Modal";
 import { api, type Forecast, type Job, type PlateSpec, type Printer, type QuotaStatus, type User } from "../api";
 import { fmtTime } from "../format";
 import TermsDialog from "./TermsDialog";
@@ -49,7 +49,6 @@ export default function SubmitModal({ spec, onClose, onDone, user }: Props) {
         if (!live) return;
         if (j.phase === "failed") throw new Error(j.error ?? "The preview slice failed");
         setJob(j);
-        setForecast(await api.forecast(j.id));
       } catch (e) { if (live) setError((e as Error).message); }
     })();
     return () => { live = false; };
@@ -57,12 +56,15 @@ export default function SubmitModal({ spec, onClose, onDone, user }: Props) {
   }, []);
 
   const ready = job?.phase === "previewed";
+  const jobId = ready ? job!.id : null;
+  useEffect(() => { if (jobId) api.forecast(jobId, { colour: spec.colour, group_id: groupId }).then(setForecast).catch(() => {}); }, [jobId, groupId]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const canLapse = pickable.some((p) => p.timelapse);
   const pickup = by ? Math.floor(new Date(by).getTime() / 1000) : undefined;
 
   const submit = async () => {
     if (!job) return;
     setBusy(true); setError(""); setEarliest(null);
-    try { onDone(await api.submit(job.id, { colour: spec.colour ?? undefined, pickup_by: pickup ?? null, auto_start: true, allow_batching: share, timelapse: lapse, group_id: groupId || undefined, printer_id: canPick && printerId ? printerId : null })); }
+    try { onDone(await api.submit(job.id, { colour: spec.colour ?? undefined, pickup_by: pickup ?? null, auto_start: true, allow_batching: share, timelapse: canLapse && lapse, group_id: groupId || undefined, printer_id: canPick && printerId ? printerId : null })); }
     catch (e) { setError((e as Error).message); setEarliest((e as { earliest?: number }).earliest ?? null); }
     setBusy(false);
   };
@@ -74,19 +76,18 @@ export default function SubmitModal({ spec, onClose, onDone, user }: Props) {
 
   if (!termsOk) return <TermsDialog onAccepted={() => setTermsOk(true)} onClose={close} />;
   return (
-    <div className="modal-back" onClick={close}>
-      <div className="modal" role="dialog" aria-label="Submit to the print pool" onClick={(e) => e.stopPropagation()}>
-        <header><h3>Submit to the print pool</h3><button className="icon" onClick={close} aria-label="Close"><X size={18} /></button></header>
-        <div className="modal-body">
+    <Modal title="Submit to the print pool" onClose={close}>
           {!job && !error && <p className="muted">Starting the preview…</p>}
           {job && !ready && !error && <p className="muted">Slicing a preview to estimate time and filament…</p>}
           {ready && (
             <dl className="submit-facts">
               <dt>Part</dt><dd>{job!.name}</dd>
               <dt>Estimated print time</dt><dd>{fmtTime(job!.preview?.time_s)}</dd>
-              <dt>Filament</dt><dd>{spec.colour && <i className="dot-swatch" style={{ background: spec.colour }} aria-hidden="true" />}{spec.colour ? `${colourName(spec.colour)} ` : ""}{job!.filament}{job!.preview?.filament_g != null ? ` · ${job!.preview.filament_g} g` : ""}</dd>
+              <dt>Filament</dt><dd>{spec.colour && spec.colour !== "any" && <i className="dot-swatch" style={{ background: spec.colour }} aria-hidden="true" />}{spec.colour === "any" ? `${job!.filament}, any colour` : `${spec.colour ? `${colourName(spec.colour)} ` : ""}${job!.filament}`}{job!.preview?.filament_g != null ? ` · ${job!.preview.filament_g} g` : ""}</dd>
               <dt>Expected ready</dt>
-              <dd>{forecast?.feasible && forecast.earliest_finish ? `${fmt(forecast.earliest_finish)}${forecast.jobs_ahead ? ` (${forecast.jobs_ahead} ahead of you)` : ""}` : "no printer can print this"}</dd>
+              <dd>{!forecast ? "Working it out…" : !forecast.feasible || !forecast.earliest_finish ? "No printer can print this"
+                : forecast.in_service === false ? "Not known yet: every printer that can print this is out of service or offline"
+                : `About ${fmt(forecast.earliest_finish)}${forecast.jobs_ahead ? ` (${forecast.jobs_ahead} ahead of you)` : ""}${forecast.plate_check ? ", if someone checks a printer's plate now" : ""}`}</dd>
             </dl>
           )}
           {ready && (
@@ -117,9 +118,9 @@ export default function SubmitModal({ spec, onClose, onDone, user }: Props) {
                 <input type="datetime-local" value={by} min={local(Date.now() / 1000)} onChange={(e) => { setBy(e.target.value); setError(""); setEarliest(null); }} />
               </label>
               <label className="check"><input type="checkbox" checked={share} onChange={(e) => setShare(e.target.checked)} /> Allow my part to share a plate with other people's parts</label>
-              <label className="check"><input type="checkbox" checked={lapse} onChange={(e) => setLapse(e.target.checked)} /> Record a timelapse of the print (it appears on the job's page afterwards)</label>
+              {canLapse && <label className="check"><input type="checkbox" checked={lapse} onChange={(e) => setLapse(e.target.checked)} /> Record a timelapse of the print (it appears on the job's page afterwards)</label>}
               {share && <p className="muted">Only parts in the same filament and layer height can share; each part keeps its own wall, infill, speed and support settings. The job may wait for a partner (never past your pickup time, and at most the admin-set maximum), and if one part on a shared plate fails, the others can be affected. Any one owner can clear the plate afterwards.</p>}
-              <p className="muted">The system picks the printer, and the print starts by itself as soon as that printer is free and its plate is clear. Leave the time empty if you do not mind when it is done.</p>
+              <p className="muted">It starts by itself on the first printer that fits, and we email you when it is ready to collect. Leave the time empty if you do not mind when.</p>
             </>
           )}
           {error && <p className="form-error" role="alert">{error}</p>}
@@ -128,8 +129,6 @@ export default function SubmitModal({ spec, onClose, onDone, user }: Props) {
             <button className="btn primary" disabled={!ready || busy || tooLong || overQuota} onClick={submit}>Submit</button>
             <button className="btn" onClick={close}>Cancel</button>
           </div>
-        </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

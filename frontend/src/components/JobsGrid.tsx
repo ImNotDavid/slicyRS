@@ -2,9 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowDownUp, Search } from "lucide-react";
 import { api, type Catalog, type Job } from "../api";
 import { fmtTime } from "../format";
+import { poll } from "../poll";
 import { Harry } from "./Brand";
 import LiveProgress from "./LiveProgress";
 
+const PAGE = 200;
 type Status = { key: "wait" | "slice" | "ready" | "print" | "done" | "fail" | "off"; label: string; pill: string; rank: number };
 type Sort = "date" | "name" | "status" | "time" | "material" | "owner";
 type Filter = "all" | "active" | "ready" | "done" | "fail";
@@ -36,11 +38,11 @@ export function statusOf(j: Job): Status {
 
 /** The one line that says what happens next. */
 function nextLine(j: Job, s: Status): string {
-  if (j.plate_to_clear) return "Collect it and confirm the plate is clear";
+  if (j.plate_to_clear) return s.key === "fail" ? "It failed: take it off the plate and confirm the plate is empty" : "Ready: collect it and confirm the plate is empty";
   if (j.result?.outcome === "failed") return j.result.layer != null && j.result.total_layers ? `Stopped at layer ${j.result.layer} of ${j.result.total_layers}` : "Stopped before the end";
   if (j.phase === "awaiting_approval") return "Waiting for a group operator to approve it";
   if (s.key === "wait") return j.waiting_for ?? (j.phase === "assigned" ? `Going to ${j.printer_name}` : "Waiting for a free printer");
-  if (s.key === "ready") return j.pooled ? `Starting on ${j.printer_name ?? "its printer"}` : j.printer_name ? `Sliced for ${j.printer_name}: press Print` : "Sliced";
+  if (s.key === "ready") return j.pooled ? `Starting on ${j.printer_name ?? "its printer"}` : j.printer_name ? `Sliced for ${j.printer_name}, not started` : "Sliced";
   if (s.key === "print") return j.printer_name ? `On ${j.printer_name}` : "Printing";
   if (s.key === "slice") return j.printer_name ? `Preparing for ${j.printer_name}` : "Preparing";
   if (j.error) return j.error;
@@ -68,31 +70,30 @@ export default function JobsGrid({ scope, catalog, onOpen }: { scope: "mine" | "
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [err, setErr] = useState("");
   const [q, setQ] = useState("");
+  const [limit, setLimit] = useState(PAGE);          // newest first; "Show older" asks for more
+  const [more, setMore] = useState(false);
   const [sort, setSort] = useState<Sort>(() => (remember(`jobs.sort.${scope}`) as Sort) || "date");
   const [desc, setDesc] = useState(() => remember(`jobs.desc.${scope}`) !== "0");
   const [filter, setFilter] = useState<Filter>("all");
   useEffect(() => {
-    const load = () => api.jobs(scope).then(setJobs).catch((e) => setErr(e.message));
-    load();
-    const t = setInterval(load, 10000);
-    return () => clearInterval(t);
-  }, [scope]);
+    let live = true, stop = () => {};
+    const load = () => api.jobs(scope, limit, q.trim()).then((r) => { if (live) { setJobs(r.jobs); setMore(r.more); } }).catch((e) => setErr(e.message));
+    const t = setTimeout(() => { stop = poll(load, 10000); }, q ? 300 : 0);      // a search looks through the whole history on the server
+    return () => { live = false; clearTimeout(t); stop(); };
+  }, [scope, limit, q]);
   useEffect(() => { remember(`jobs.sort.${scope}`, sort); remember(`jobs.desc.${scope}`, desc ? "1" : "0"); }, [sort, desc, scope]);
 
   const goalName = (id?: string | null) => catalog?.goals.find((g) => g.id === id)?.name;
   const rows = useMemo(() => (jobs ?? []).map((j) => ({ j, s: statusOf(j), time: j.stats?.time_s ?? j.preview?.time_s ?? null })), [jobs]);
   const shown = useMemo(() => {
-    const t = q.trim().toLowerCase();
     const key: Record<Sort, (r: typeof rows[number]) => string | number> = {
       date: (r) => r.j.created, name: (r) => r.j.name.toLowerCase(), status: (r) => r.s.rank, time: (r) => r.time ?? 0,
       material: (r) => r.j.filament, owner: (r) => r.j.owner_email ?? "",
     };
     return rows
       .filter((r) => IN[filter](r.j, r.s))
-      .filter((r) => !t || [r.j.name, r.j.filament, r.j.printer_name ?? "", r.j.preset, goalName(r.j.spec?.goal) ?? "", scope === "all" ? r.j.owner_email ?? "" : ""]
-        .join(" ").toLowerCase().includes(t))
       .sort((a, b) => { const x = key[sort](a), y = key[sort](b); return (x < y ? -1 : x > y ? 1 : 0) * (desc ? -1 : 1); });
-  }, [rows, q, sort, desc, filter, scope]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [rows, sort, desc, filter, scope]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const textual = sort === "name" || sort === "material" || sort === "owner";
   const dirLabel = sort === "date" ? (desc ? "Newest first" : "Oldest first") : textual ? (desc ? "Z to A" : "A to Z") : (desc ? "High to low" : "Low to high");
@@ -101,11 +102,11 @@ export default function JobsGrid({ scope, catalog, onOpen }: { scope: "mine" | "
 
   if (err) return <p className="form-error">{err}</p>;
   if (!jobs) return <p className="muted">Loading…</p>;
-  if (!jobs.length) return <div className="empty-state"><Harry height={48} /><p>{scope === "mine" ? "No jobs yet. Start in the Workspace and your prints will show up here." : "No jobs yet."}</p></div>;
+  if (!jobs.length && !q) return <div className="empty-state"><Harry height={48} /><p>{scope === "mine" ? "No jobs yet. Start in the Workspace and your prints will show up here." : "No jobs yet."}</p></div>;
 
   return (
     <div className="page-body jobs-grid-page">
-      <p className="muted jobs-count">{jobs.length} job{jobs.length === 1 ? "" : "s"} · {active} in progress{collect ? ` · ${collect} to collect` : ""}</p>
+      <p className="muted jobs-count">{jobs.length}{more ? "+" : ""} job{jobs.length === 1 ? "" : "s"} · {active} in progress{collect ? ` · ${collect} to collect` : ""}</p>
       <div className="jobs-tools">
         <label className="jobs-search"><Search size={16} aria-hidden="true" />
           <input type="search" placeholder={scope === "all" ? "Search by name, owner, material or printer" : "Search by name, material or printer"} value={q}
@@ -141,6 +142,7 @@ export default function JobsGrid({ scope, catalog, onOpen }: { scope: "mine" | "
         ))}
       </section>
       {!shown.length && <div className="jobs-none">No jobs match. Try another search or show all.</div>}
+      {more && <button className="btn self-start" onClick={() => setLimit(limit + PAGE)}>Show older jobs</button>}
     </div>
   );
 }

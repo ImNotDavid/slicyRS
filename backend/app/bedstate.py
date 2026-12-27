@@ -61,20 +61,36 @@ def on_status(printer_id: str, prev_state: str | None, status: dict[str, Any]) -
         set_state(printer_id, "occupied", "printer", finished=True, finished_at=time.time())   # stopped from the printer's screen
 
 
-def reset_all() -> None:
-    """After a restart nothing about any plate is known."""
+def reset_all() -> int:
+    """After a restart nothing about any plate is known. Returns how many printers now need a look."""
+    n = 0
     for p in store.printers.all():
         if get(p)["state"] != "unknown":
             set_state(p["id"], "unknown", "restart", confidence="low")
+            n += bool(p.get("enabled", True))
+    return n
+
+
+def tell_after_restart(n: int, now: float | None = None) -> None:
+    """Printing stops until the plates are checked, so say so once (not at every restart while someone works on the server)."""
+    from . import notify
+    now = now or time.time()
+    if not n or now - (store.settings.get("restart_told") or {}).get("at", 0) < 6 * 3600:
+        return
+    store.settings.put("restart_told", {"at": now})
+    notify.emit("plate_waiting", f"{n} plate(s) to check after a server restart", "The server restarted, so it no longer knows whether the build plates "
+                "are empty. No print starts until someone confirms them on the Fleet page.", link="/#/fleet")
 
 
 def last_plate(printer_id: str) -> list[dict[str, Any]]:
     """The jobs on the printer's most recent plate: one, or several when owners shared it."""
-    jobs = [j for j in store.jobs.all() if j.get("printer_id") == printer_id and j.get("started_at")]
-    if not jobs:
-        return []
-    latest = max(j["started_at"] for j in jobs)
-    return [j for j in jobs if j["started_at"] == latest]
+    latest = store.jobs.max("started_at", printer_id=printer_id)
+    return store.jobs.find(printer_id=printer_id, started_at=latest) if latest else []
+
+
+def on_plates() -> set[str]:
+    """The jobs whose finished print is still on an occupied plate."""
+    return {j["id"] for p in store.printers.all() if get(p)["state"] == "occupied" for j in last_plate(p["id"])}
 
 
 def can_set(user: dict[str, Any], printer_id: str) -> bool:
@@ -85,7 +101,9 @@ def can_set(user: dict[str, Any], printer_id: str) -> bool:
 def confirm_clear(printer_id: str, user: dict[str, Any], checklist: dict[str, bool]) -> dict[str, Any]:
     if not can_set(user, printer_id):
         raise PermissionError("Only the owner of the last print, an operator or an admin can confirm the plate is clear")
-    missing = [k for k in CHECKLIST if not checklist.get(k)]
+    from . import permissions
+    staff = permissions.can(user, "plate.mark_occupied", printer_id)      # an owner can only vouch for their own part being gone
+    missing = [k for k in (CHECKLIST if staff else CHECKLIST[:1]) if not checklist.get(k)]
     if missing:
         raise ValueError("Tick every item before confirming: " + ", ".join(m.replace("_", " ") for m in missing))
     p = store.printers.get(printer_id) or {}
@@ -124,10 +142,10 @@ def reminders(now: float | None = None) -> int:
         if not bed.get("owner_notified"):
             store.printers.update(p["id"], bed={**bed, "owner_notified": now})
             for j in last_plate(p["id"]):
-                if j.get("owner_email"):
+                if j.get("owner_email") and j.get("phase") != "failed":      # a failed print has its own message
                     sent += notify.emit("finished", f"Your print on {p['name']} has finished",
                                         f"{j['name']} has finished on {p['name']}. Please collect it and confirm the build plate is clear.",
-                                        owners=[j["owner_email"]], link="/#/jobs", job=j)
+                                        owners=[j["owner_email"]], link=f"/#/jobs/{j['id']}", job=j)
             bed = {**bed, "owner_notified": now}
         elif not bed.get("operators_notified") and now - bed["owner_notified"] >= cfg["operator_delay_min"] * 60:
             store.printers.update(p["id"], bed={**bed, "operators_notified": now})
