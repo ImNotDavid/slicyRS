@@ -103,8 +103,9 @@ export default function QueuePage({ onOpenJob }: { onOpenJob: (id: string) => vo
               {lane.now.live && <LiveProgress live={lane.now.live} />}</div>
           )}
           {(lane.coming ?? []).map((c) => (
-            <div key={c.id} className="qc now coming"><div className="row"><span className="n">{c.phase === "ready" ? "Sliced, starting next" : "On its way"}</span><span className="lbl">locked</span></div>
-              <button className="job-link nm" onClick={() => onOpenJob(c.id)}>{c.name}</button><div className="muted">{c.owner}</div></div>
+            <div key={c.id} className="qc now coming"><div className="row"><span className="n">{c.phase === "ready" ? (c.start_blocked ? "Sliced, cannot start" : "Sliced, starting next") : "On its way"}</span><span className="lbl">locked</span></div>
+              <button className="job-link nm" onClick={() => onOpenJob(c.id)}>{c.name}</button><div className="muted">{c.owner}</div>
+              {c.start_blocked && <p className="form-error">{c.start_blocked}</p>}</div>
           ))}
           {lane.jobs.map((c, i) => card(c, lane, i))}
           {over === lane.id && why && <div className="drop-hint bad">Cannot go here: {why}</div>}

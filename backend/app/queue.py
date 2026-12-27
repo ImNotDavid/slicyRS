@@ -88,6 +88,7 @@ def _card(job: dict[str, Any], printers: list[dict[str, Any]], est) -> dict[str,
     return {"id": job["id"], "name": job["name"], "owner": job.get("owner_email"), "filament": job.get("filament"), "nozzle_mm": job_nozzle(job),
             "enclosed": bool(f.get("enclosed")), "estimate_s": est(job), "pickup_by": job.get("pickup_by"), "at_risk": bool(job.get("at_risk")),
             "shared": bool(job.get("members") or job.get("allow_batching")), "phase": job.get("phase"), "waiting_for": job.get("waiting_for"),
+            "start_blocked": job.get("start_blocked") if job.get("phase") == "ready" else None,
             "hand_placed": job.get("queue_rank") is not None,
             "fits": {p["id"]: fits(job, p) for p in printers} if job.get("phase") == "pooled" else {}}
 

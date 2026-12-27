@@ -66,5 +66,17 @@ def start(job: dict[str, Any], bundle: Path, actor: dict[str, Any] | None, requi
     return {"ok": True, "started": started, "file": remote}
 
 
+def no_bundle_reason(job: dict[str, Any]) -> str | None:
+    """Why a sliced job has nothing a printer can run, or None. The mock slicer only writes preview G-code, never a bundle."""
+    if job.get("bundle"):
+        return None
+    if (job.get("stats") or {}).get("mock"):
+        return ("This slice was made by the mock slicer, which only draws a preview and cannot be printed. "
+                "Run the server with a real slicer (ORCA_BIN and ORCA_PROFILES_DIR) and slice it again.")
+    return "This slice has no printable file. Slice it again."
+
+
 def bundle_path(job: dict[str, Any]) -> Path:
+    if (why := no_bundle_reason(job)):
+        raise PrintBlocked(409, why)
     return files.path(JOBS, job["id"], job["bundle"])

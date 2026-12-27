@@ -216,7 +216,7 @@ export default function JobPage({ id, catalog, onBack, onReuse }: {
           <ol className="timeline">
             {p.events.map((e) => (
               <li key={e.id}><i className={e.kind === "phase" && String(e.data.to) === "failed" ? "bad" : ""} aria-hidden="true" />
-                <span>{e.kind === "phase" ? `${String(e.data.from ?? "new")} → ${String(e.data.to)}${e.data.reason ? ` (${String(e.data.reason)})` : ""}` : e.kind.replace(/_/g, " ")}
+                <span>{e.kind === "phase" ? `${String(e.data.from ?? "new")} → ${String(e.data.to)}${e.data.reason ? ` (${String(e.data.reason)})` : ""}` : `${e.kind.replace(/_/g, " ")}${e.data.reason ? ` (${String(e.data.reason)})` : ""}`}
                   {e.actor && <span className="muted"> · {e.actor}</span>}</span>
                 <span className="lbl">{when(e.at)}</span></li>
             ))}

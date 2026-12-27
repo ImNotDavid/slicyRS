@@ -88,6 +88,7 @@ def handle_slice(payload: dict[str, Any]) -> None:
             printing.start(store.jobs.get(job["id"]), printing.bundle_path(store.jobs.get(job["id"])), None, require_clear=True)
         except printing.PrintBlocked as e:
             jobstate.event(job["id"], "auto_start_failed", None, reason=e.message)   # stays ready for the owner to start
+            store.jobs.update(job["id"], start_blocked=e.message)                     # shown on the Queue page and the job
 
 
 def on_dead(task: dict[str, Any]) -> None:

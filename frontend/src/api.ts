@@ -41,7 +41,7 @@ export type NotifyOverview = { events: { kind: string; label: string; owners: bo
 export type Live = { state: string; percent: number | null; remaining_min: number | null; eta: number | null; layer: number | null; total_layers: number | null;
   nozzle_c: number | null; bed_c: number | null; updated: number | null };
 export type QueueCard = { id: string; name: string; owner: string | null; filament: string; nozzle_mm: number; enclosed: boolean; estimate_s: number | null;
-  pickup_by: number | null; at_risk: boolean; shared: boolean; phase: string; waiting_for: string | null; hand_placed: boolean; fits: Record<string, string | null>; live?: Live | null };
+  pickup_by: number | null; at_risk: boolean; shared: boolean; phase: string; waiting_for: string | null; start_blocked?: string | null; hand_placed: boolean; fits: Record<string, string | null>; live?: Live | null };
 export type QueueLane = { id: string; name?: string; model?: string; nozzle_mm?: number; state?: string | null; unavailable?: string | null; wait_s?: number | null;
   bed?: string; now?: QueueCard | null; coming?: QueueCard[]; jobs: QueueCard[] };
 export type HomeData = {

@@ -223,6 +223,9 @@ def print_job(job_id: str, timelapse: bool = False, user: dict = User):
         raise HTTPException(409, f"This print needs approval because {' and '.join(need)}. Submit it to the pool instead; a group operator approves it there.")
     if timelapse:                                   # 2.8: the owner asked for a timelapse of this print
         job = store.jobs.update(job_id, timelapse=True) or job
+    lead = (store.jobs.get(job["batch_lead"]) or job) if job.get("batch_lead") else job
+    if lead.get("state") == "done" and (why := printing.no_bundle_reason(lead)):
+        raise HTTPException(409, why)
     bundle = _job_file(job_id, "bundle", user)
     if job.get("batch_lead"):                       # any owner on a shared plate may start it
         job = store.jobs.get(job["batch_lead"]) or job
