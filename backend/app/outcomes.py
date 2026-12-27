@@ -111,7 +111,18 @@ def _resolve_moved_on(printer_id: str, current_name: str) -> None:
                             "or the printer offline when it ended). Check the printer's history for the outcome.")
 
 
+def _resolve_idle(printer_id: str) -> None:
+    """An idle printer is printing nothing: a print of ours still open on it never ran, or ended without a result we saw."""
+    now = time.time()
+    for j in _unresolved(printer_id):
+        if now - (j.get("started_at") or now) > MOVED_ON_AFTER_S:
+            mark_unknown(j, "The printer is idle and never reported how this print ended. It may not have started: "
+                            "check the plate and the printer's screen, then print it again if needed.")
+
+
 def on_status(printer_id: str, status: dict[str, Any]) -> None:
+    if status.get("state") == "IDLE":
+        _resolve_idle(printer_id)
     name = status.get("subtask_name")
     if name:
         _record_final(printer_id, status, name)

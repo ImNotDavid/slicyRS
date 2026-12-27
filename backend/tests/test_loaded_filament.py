@@ -75,7 +75,7 @@ def test_submit_refuses_a_colour_nobody_has_loaded_and_keeps_the_one_chosen(clie
 def test_the_printer_reports_its_external_spool_and_prints_from_the_chosen_slot():
     st = {}
     link = bambulan.LanLink.__new__(bambulan.LanLink)
-    link.id, link.on_status = "x", lambda _id, u: st.update(u)
+    link.id, link.on_status, link._full_at = "x", lambda _id, u: st.update(u), time.monotonic()
     report = {"vt_tray": {"tray_type": "PETG", "tray_color": "FF0000FF", "remain": -1},
               "ams": {"ams": [{"id": "0", "tray": [{"id": "1", "tray_type": "PLA", "tray_color": "1565C0FF", "remain": 70}]}]}}
     link._on_message(None, None, type("M", (), {"payload": json.dumps({"print": report})})())

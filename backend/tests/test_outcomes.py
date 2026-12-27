@@ -201,3 +201,21 @@ def test_a_just_started_print_is_not_resolved_by_the_old_one_still_showing(me):
     new = printed_job(me, pid, remote="new-cc.gcode.3mf", started=time.time() - 30)
     report(pid, state="FINISH", subtask_name="previous-dd")             # printer still shows the last print
     assert result(new) is None
+
+
+def test_idle_printer_ends_a_print_that_never_ran(client, me):
+    """The printer took the start command, then went back to idle without FINISH or FAILED: the job must not hold it for ever."""
+    pid = new_printer()
+    jid = printed_job(me, pid, remote="stuck-ee.gcode.3mf", started=time.time() - 3600)
+    report(pid, state="PREPARE", subtask_name="stuck-ee")
+    assert result(jid) is None
+    report(pid, state="IDLE")
+    assert result(jid)["outcome"] == "unknown" and "idle" in result(jid)["summary"]
+    assert store.jobs.get(jid)["phase"] == "unknown"
+
+
+def test_idle_just_after_starting_is_not_an_ending(client, me):
+    pid = new_printer()
+    jid = printed_job(me, pid, remote="fresh-ff.gcode.3mf", started=time.time() - 30)
+    report(pid, state="IDLE", subtask_name="fresh-ff")                       # it has not reacted to the start command yet
+    assert result(jid) is None

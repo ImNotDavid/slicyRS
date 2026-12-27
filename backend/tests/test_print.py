@@ -42,6 +42,9 @@ class FakeMQTT:
     def is_connected(self):
         return self.connected
 
+    def subscribe(self, topic):
+        pass
+
     def loop_stop(self):
         pass
 
@@ -307,3 +310,31 @@ def test_large_upload_arrives_complete_every_time(tmp_path):
             assert srv.files[f"big-{i}.gcode.3mf"] == big.read_bytes(), f"upload {i} was truncated"
     finally:
         srv.close()
+
+
+# ------------------------------------------------------------- a missed state change
+
+def _message(link, **fields):
+    link._on_message(link.client, None, SimpleNamespace(payload=json.dumps({"print": fields}).encode()))
+
+
+def _full_requests(link):
+    return [m for _, m in link.client.published if m.get("pushing", {}).get("command") == "pushall"]
+
+
+def test_full_status_is_asked_for_again_so_a_missed_state_change_heals(ftps, monkeypatch):
+    """Printers send only what changed. A lost change of state used to leave a printer "preparing" until the server reconnected."""
+    pid, link = make_link(ftps.port, state="PREPARE")
+    now = [1000.0]
+    monkeypatch.setattr(bambulan.time, "monotonic", lambda: now[0])
+    link._on_connect(link.client, None, None, 0)
+    assert len(_full_requests(link)) == 1
+    now[0] += bambulan.FULL_STATUS_S - 1
+    _message(link, nozzle_temper=30)
+    assert len(_full_requests(link)) == 1                                    # not on every message: it is heavy for an A1 or P1
+    now[0] += 2
+    _message(link, nozzle_temper=30)
+    _message(link, nozzle_temper=30)
+    assert len(_full_requests(link)) == 2
+    _message(link, gcode_state="IDLE")                                       # the printer's answer
+    assert store.printers.get(pid)["status"]["state"] == "IDLE"

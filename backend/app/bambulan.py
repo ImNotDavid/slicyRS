@@ -61,6 +61,7 @@ class LanLink:
         self.ftp_port = int(printer.get("ftp_port") or 990)  # fixed on real printers; overridable for tests
         self.serial = printer["serial"]
         self.code = code or ""
+        self._full_at = time.monotonic()        # when the whole status was last asked for
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"slicyrs-{self.id}")
         self.client.username_pw_set("bblp", self.code)
         self.client.tls_set(cert_reqs=ssl.CERT_NONE)
@@ -89,10 +90,14 @@ class LanLink:
         self.on_status(self.id, {"state": "OFFLINE"})
 
     def request_full_status(self) -> None:
+        self._full_at = time.monotonic()
         self.client.publish(f"device/{self.serial}/request",
                             json.dumps({"pushing": {"sequence_id": "0", "command": "pushall"}}))
 
     def _on_message(self, client, userdata, msg):
+        # reports carry only what changed, so a lost one (say, the end of "preparing") would otherwise stay wrong for ever
+        if time.monotonic() - self._full_at >= FULL_STATUS_S:
+            self.request_full_status()
         try:
             report = json.loads(msg.payload).get("print")
         except ValueError:
@@ -346,6 +351,7 @@ class PrinterError(AdapterError):
 
 BUSY_STATES = {"RUNNING", "PREPARE", "PAUSE"}
 START_WAIT_S = 12
+FULL_STATUS_S = 300     # ask for the whole status this often; Bambu printers otherwise send only what changed
 
 
 AUTH_REJECTED = "0500_0500_0001_0007"
