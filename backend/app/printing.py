@@ -8,12 +8,14 @@ from typing import Any
 
 from . import adapter, bedstate, jobstate, store
 from .adapter import AdapterError
+from .bambulan import NO_STORAGE
 from .storage import JOBS, files
 
 
 class PrintBlocked(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, printer_fault: bool = False):
         super().__init__(message)
+        self.printer_fault = printer_fault          # the printer cannot take any print until someone sees to it
         self.status, self.message = status, message
 
 
@@ -55,7 +57,7 @@ def start(job: dict[str, Any], bundle: Path, actor: dict[str, Any] | None, requi
         started = link.send_print(bundle, remote, timelapse=want_timelapse, **({"slot": slot} if slot is not None else {}))
     except AdapterError as e:
         audit(actor, "print_failed", f"{job['name']} -> {job['printer_name']}: {e}")
-        raise PrintBlocked(502, str(e))
+        raise PrintBlocked(502, str(e), printer_fault=NO_STORAGE in str(e))
     except Exception as e:  # never leak a bare 500 for a printer problem
         logging.getLogger("slicyrs").exception("print failed")
         audit(actor, "print_failed", f"{job['name']} -> {job['printer_name']}: {type(e).__name__}")

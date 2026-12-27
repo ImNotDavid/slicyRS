@@ -88,7 +88,19 @@ def handle_slice(payload: dict[str, Any]) -> None:
             printing.start(store.jobs.get(job["id"]), printing.bundle_path(store.jobs.get(job["id"])), None, require_clear=True)
         except printing.PrintBlocked as e:
             jobstate.event(job["id"], "auto_start_failed", None, reason=e.message)   # stays ready for the owner to start
-            store.jobs.update(job["id"], start_blocked=e.message)                     # shown on the Queue page and the job
+            store.jobs.update(job["id"], start_blocked=e.message)                     # shown in the Print room and on the job
+            if e.printer_fault:
+                _set_printer_aside(store.jobs.get(job["id"]), e.message)
+
+
+def _set_printer_aside(job: dict[str, Any], why: str) -> None:
+    """The printer cannot take any print (it has nowhere to save one): it leaves the pool until someone has seen to it, and the job
+    goes back so another printer can have it instead of waiting for this one."""
+    from . import notify, upkeep
+    pid, name = job["printer_id"], job.get("printer_name")
+    upkeep.flag_attention(pid, why, job["id"])
+    jobstate.transition(job["id"], "pooled", "allocator", state="pooled", reason=f"{name} could not take it", printer_id=None, printer_name=None, start_blocked=None)
+    notify.emit("print_error", f"{name} cannot take prints", f"{why}\n\nThen press Back in service on its card in the Print room.", link="/#/room")
 
 
 def on_dead(task: dict[str, Any]) -> None:

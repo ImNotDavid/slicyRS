@@ -26,12 +26,13 @@ def make_cert(directory: Path) -> tuple[Path, Path]:
 
 
 class FakeFTPS:
-    def __init__(self, directory: Path, code="12345678", *, drop_control_after_data=False, truncate=False, size_supported=True):
+    def __init__(self, directory: Path, code="12345678", *, drop_control_after_data=False, truncate=False, size_supported=True, storage=True):
         cert, key = make_cert(directory)
         self.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.ctx.load_cert_chain(cert, key)
         self.code, self.drop, self.truncate, self.size_supported = code, drop_control_after_data, truncate, size_supported
         self.files: dict[str, bytes] = {}
+        self.storage, self.reused = storage, []          # storage False: no USB drive or SD card in the printer
         self.commands: list[str] = []
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
@@ -82,10 +83,13 @@ class FakeFTPS:
                     data_listener.listen(1)
                     p = data_listener.getsockname()[1]
                     send(f"227 Entering Passive Mode (127,0,0,1,{p >> 8},{p & 255})")
+                elif cmd == "STOR" and not self.storage:
+                    send("553 Could not create file.")
                 elif cmd == "STOR":
                     send("150 ok to send")
                     dconn, _ = data_listener.accept()
                     dconn = self.ctx.wrap_socket(dconn, server_side=True)
+                    self.reused.append((dconn.session_reused, dconn.version()))
                     chunks = []
                     while chunk := dconn.recv(65536):
                         chunks.append(chunk)

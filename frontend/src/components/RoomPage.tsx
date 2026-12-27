@@ -16,11 +16,11 @@ function line(p: RoomPrinter, now: number): string {
   switch (p.show) {
     case "printing": return p.eta ? `Done about ${clock(p.eta)}` : "Printing";
     case "paused": return "Paused: check the printer";
-    case "starting": return "Getting ready to print";
+    case "starting": return p.note ? `Cannot start: ${p.note}` : "Getting ready to print";
     case "collect": return p.since && now - p.since > 300 ? `Ready for ${Math.round((now - p.since) / 60) < 90 ? `${Math.round((now - p.since) / 60)} min` : `${Math.round((now - p.since) / 3600)} h`}: take it off the plate` : "Ready: take it off the plate";
     case "failed": return "The print failed: take it off the plate";
     case "check": return "Is the plate empty?";
-    case "attention": return "An operator needs to look at it";
+    case "attention": return p.note ? `${p.note[0].toUpperCase()}${p.note.slice(1)}` : "An operator needs to look at it";
     case "maintenance": return p.note || "Back soon";
     case "offline": return "Switched off or not connected";
     default: return "Ready for the next print";
@@ -41,7 +41,7 @@ export function RoomBoard({ data, onCleared, staff, queue, drop }: { data: Room;
             {p.percent != null && <div className="rp-bar" role="progressbar" aria-label="Print progress" aria-valuenow={p.percent} aria-valuemin={0} aria-valuemax={100}><b style={{ width: `${p.percent}%` }} /></div>}
             <p className="rp-line">{p.percent != null && <b>{p.percent}% </b>}{line(p, data.at)}</p>
             <div className="rp-foot">
-              <span className="rp-loaded">{p.loaded.map((t, i) => <span key={i} title={`${t.name} ${t.material}`}><i style={{ background: t.colour }} aria-hidden="true" />{t.material}</span>)}</span>
+              <span className="rp-loaded">{p.loaded.map((t, i) => <span key={i} title={`${t.name} ${t.material}`}><i style={{ background: t.colour }} aria-hidden="true" />{t.material}</span>)}{!p.loaded.length && p.show !== "offline" && <span>No filament reported</span>}</span>
               {onCleared && p.can_clear && <PlateButton printerId={p.id} seenAt={p.bed_at} label={p.mine ? "I have taken it" : "Plate is empty"} onDone={onCleared} />}
             </div>
             {staff?.(p)}

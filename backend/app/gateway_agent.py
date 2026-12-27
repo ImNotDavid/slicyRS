@@ -44,7 +44,7 @@ class Agent:
     # ---- links
     def _lan_link(self, cfg: dict[str, Any]) -> Any:
         pid = cfg["id"]
-        link = bambulan.LanLink({"id": pid, "host": cfg["host"], "port": cfg["port"], "ftp_port": cfg.get("ftp_port"), "serial": cfg["serial"]},
+        link = bambulan.LanLink({"id": pid, "host": cfg["host"], "port": cfg["port"], "ftp_port": cfg.get("ftp_port"), "serial": cfg["serial"], "model": cfg.get("model")},
                                 cfg["access_code"], self.on_status, lambda: self.status.get(pid, {}),
                                 lambda: self.configs.get(pid, {}).get("bed_type"))
         link.start()

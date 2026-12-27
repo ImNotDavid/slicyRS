@@ -25,7 +25,7 @@ class PrinterLink(bambulan.LanLink):
 
 
 def _fingerprint(p: dict[str, Any]) -> tuple:
-    return (p.get("host"), p.get("port"), p.get("serial"), p.get("access_code"))
+    return (p.get("host"), p.get("port"), p.get("serial"), p.get("access_code"), p.get("model"))
 
 
 class LinkManager:

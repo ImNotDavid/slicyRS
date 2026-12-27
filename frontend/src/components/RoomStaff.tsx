@@ -18,13 +18,10 @@ export function StaffControls({ room, printer, lane, act, onOpenJob, onUnpin }: 
   const job = printer.users?.[0]?.job_id;
   const st = printer.status;
   const plateDue = printer.bed && printer.bed.state !== "clear" && st.state !== "OFFLINE";
-  const blocked = (lane?.coming ?? []).filter((c) => c.start_blocked);
   return (
     <div className="rp-staff">
       {(printer.users ?? []).map((u) => <button key={u.job_id} className="job-link small" onClick={() => onOpenJob(u.job_id)}>{u.name}: {u.job_name}</button>)}
       {busy && <span className="small-text">{[st.layer_num != null && st.total_layer_num ? `layer ${st.layer_num} of ${st.total_layer_num}` : "", st.nozzle_c != null ? `nozzle ${Math.round(st.nozzle_c)}°` : "", st.bed_c != null ? `bed ${Math.round(st.bed_c)}°` : ""].filter(Boolean).join(" · ")}</span>}
-      {printer.attention && <span className="small-text">{printer.attention.reason}</span>}
-      {blocked.map((c) => <span key={c.id} className="small-text"><b>{c.name} cannot start:</b> {c.start_blocked}</span>)}
       {(lane?.jobs ?? []).map((c) => <span key={c.id} className="rp-lined">Then <button className="job-link small" onClick={() => onOpenJob(c.id)}>{c.name}</button>
         <button className="icon" aria-label={`Put ${c.name} back in the queue`} title="Back in the queue" onClick={() => onUnpin(c)}><X size={13} /></button></span>)}
       {note !== null && (

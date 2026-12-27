@@ -4,7 +4,7 @@ WebSocket, so the server needs no route to the printers and the site needs no in
 Protocol (JSON text frames; the gateway speaks first):
   gateway -> core   hello    {token, name, version}                      authenticates; a bad token closes the socket
   core -> gateway   welcome  {gateway}
-  core -> gateway   printers {printers: [{id, host, port, ftp_port, serial, access_code, bed_type}]}   the printers it serves
+  core -> gateway   printers {printers: [{id, host, port, ftp_port, serial, access_code, bed_type, model}]}   the printers it serves
                                                                           (sent on connect and whenever they change)
   gateway -> core   status   {printer_id, update}                        partial status report, as the LAN link produced it
   core -> gateway   print    {req, printer_id, remote_name, plate, size, transfer}   fetch the file from `transfer`, upload, start
@@ -45,7 +45,7 @@ gateways = store.gateways
 HELLO_TIMEOUT_S = 10
 # What a gateway may write into a printer's status: the keys a LAN link produces, nothing else (and nothing large).
 STATUS_KEYS = {"state", "progress", "remaining_min", "nozzle_c", "bed_c", "hms", "print_error", "layer_num", "total_layer_num",
-               "subtask_name", "ams", "error", "nozzle_mm", "light"}
+               "subtask_name", "ams", "spool", "error", "nozzle_mm", "light"}
 MAX_STATUS_BYTES = 20_000
 PRINT_TIMEOUT_S = 240          # upload and start of a large file over a slow link
 CONTROL_TIMEOUT_S = 30           # pause, resume or stop: the printer answers within seconds
@@ -77,7 +77,7 @@ def printers_for(gateway_id: str) -> list[dict[str, Any]]:
     for p in store.printers.all():
         if p.get("gateway") == gateway_id and p.get("host") and p.get("serial") and p.get("access_code") and p.get("enabled", True):
             out.append({"id": p["id"], "host": p["host"], "port": p.get("port") or 8883, "ftp_port": p.get("ftp_port") or 990,
-                        "serial": p["serial"], "access_code": unseal(p["access_code"]) or "", "bed_type": p.get("bed_type")})
+                        "serial": p["serial"], "access_code": unseal(p["access_code"]) or "", "bed_type": p.get("bed_type"), "model": p.get("model")})
     return out
 
 

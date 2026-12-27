@@ -24,7 +24,20 @@ log = logging.getLogger("bambu")
 
 
 class _ImplicitFTPS(ftplib.FTP_TLS):
-    """Bambu printers speak implicit FTPS on port 990."""
+    """Bambu printers speak implicit FTPS on port 990. With `reuse_session` the data connection continues the control connection's
+    TLS session, on TLS 1.2 (where that works reliably): the P2S's file server is one of those that ask for it."""
+
+    def __init__(self, reuse_session: bool = False):
+        super().__init__()
+        self.reuse_session = reuse_session
+
+    def ntransfercmd(self, cmd, rest=None):
+        if not self.reuse_session:
+            return super().ntransfercmd(cmd, rest)
+        conn, size = ftplib.FTP.ntransfercmd(self, cmd, rest)
+        if self._prot_p:
+            conn = self.tls.wrap_socket(conn, server_hostname=self.host, session=self.sock.session)
+        return conn, size
 
     def connect(self, host="", port=0, timeout=-999, source_address=None):
         if host:
@@ -39,12 +52,13 @@ class _ImplicitFTPS(ftplib.FTP_TLS):
         self.welcome = self.getresp()
         return self.welcome
 
-    @staticmethod
-    def _wrap(host, port, timeout):
-        import socket
+    def _wrap(self, host, port, timeout):
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
+        if self.reuse_session:
+            ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+        self.tls = ctx
         return ctx.wrap_socket(socket.create_connection((host, port), timeout), server_hostname=host)
 
 
@@ -61,6 +75,7 @@ class LanLink:
         self.ftp_port = int(printer.get("ftp_port") or 990)  # fixed on real printers; overridable for tests
         self.serial = printer["serial"]
         self.code = code or ""
+        self.model = printer.get("model")
         self._full_at = time.monotonic()        # when the whole status was last asked for
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"slicyrs-{self.id}")
         self.client.username_pw_set("bblp", self.code)
@@ -129,13 +144,31 @@ class LanLink:
                          ("total_layer_num", "total_layer_num"), ("subtask_name", "subtask_name")):
             if src in report:
                 update[dst] = report[src]
-        ams_units = (report.get("ams") or {}).get("ams")
-        if ams_units is not None:
-            update["ams"] = _parse_ams(ams_units)
-        if isinstance(report.get("vt_tray"), dict):          # the external spool holder (A1 mini, or a spool beside an AMS)
-            update["spool"] = _parse_tray(report["vt_tray"], EXTERNAL_SLOT)
+        update.update(self._filament(report))
         if update:
             self.on_status(self.id, update)
+
+    def _filament(self, report: dict[str, Any]) -> dict[str, Any]:
+        """What is loaded, from a full report or one that carries only what changed (`msg` 1): a change is laid over what was known,
+        so a new colour or weight does not make the rest of the tray disappear."""
+        out: dict[str, Any] = {}
+        ams, delta = report.get("ams"), report.get("msg") == 1
+        if isinstance(ams, dict) and isinstance(ams.get("ams"), list):
+            self._units = _merge_units(getattr(self, "_units", {}), ams, delta)
+            out["ams"] = [_parse_tray(t, _slot(u, i)) for u, trays in sorted(self._units.items()) for i, t in sorted(trays.items())]
+        # the external spool holder: `vir_slot` (a list) on the P2S, X2 and H2 families, `vt_tray` on the older ones
+        vir, holder = report.get("vir_slot"), None
+        if isinstance(vir, list):
+            slots = [t for t in vir if isinstance(t, dict)]
+            holder = next((t for t in slots if t.get("tray_type")), slots[0] if slots else None)
+            self._has_vir_slot = bool(slots) or getattr(self, "_has_vir_slot", False)
+        elif isinstance(report.get("vt_tray"), dict) and not getattr(self, "_has_vir_slot", False):
+            holder = report["vt_tray"]
+        if holder is not None:
+            known = getattr(self, "_holder", {}) if delta and "tray_type" not in holder else {}
+            self._holder = {**known, **holder}
+            out["spool"] = _parse_tray(self._holder, EXTERNAL_SLOT)
+        return out
 
     def send_print(self, local_path: Path, remote_name: str, plate: str = "Metadata/plate_1.gcode", timelapse: bool = False,
                    slot: int | None = None) -> bool:
@@ -164,6 +197,15 @@ class LanLink:
         }}
         if use_ams:
             cmd["print"]["ams_mapping"] = [slot if slot is not None and any(t["slot"] == slot for t in ams) else ams[0]["slot"]]
+        if self.model in NEW_START_COMMAND:
+            # as Bambu Studio and the community clients start a print there: the path on the USB drive, ids that differ from the last
+            # job's, the tray in both forms (the external spool is -1 in the short one), and no vibration calibration
+            chosen = cmd["print"]["ams_mapping"][0] if use_ams else EXTERNAL_SLOT
+            job_id = str(int(time.time() * 1000) % 2_147_483_647 or 1)
+            cmd["print"].update(url=f"ftp://{remote_name}", file=remote_name, vibration_cali=False, project_id=job_id, subtask_id=job_id, task_id=job_id,
+                                ams_mapping=[chosen if use_ams else -1],
+                                ams_mapping2=[{"ams_id": 255, "slot_id": 0} if not use_ams else {"ams_id": chosen, "slot_id": 0} if chosen >= 128
+                                              else {"ams_id": chosen // 4, "slot_id": chosen % 4}])
         known_hms = {_hms_key(e) for e in self.status_of().get("hms", [])}
         info = self.client.publish(f"device/{self.serial}/request", json.dumps(cmd), qos=1)
         try:
@@ -231,7 +273,7 @@ class LanLink:
     TIMELAPSE_DIR = "/timelapse"
 
     def _ftp(self) -> "_ImplicitFTPS":
-        ftp = _ImplicitFTPS()
+        ftp = _ImplicitFTPS(self.model in REUSE_TLS_SESSION)
         ftp.connect(self.host, self.ftp_port, timeout=30)
         ftp.login("bblp", self.code)
         ftp.prot_p()
@@ -296,7 +338,7 @@ class LanLink:
 
     def _upload(self, local_path: Path, remote_name: str) -> None:
         size = local_path.stat().st_size
-        ftp = _ImplicitFTPS()
+        ftp = _ImplicitFTPS(self.model in REUSE_TLS_SESSION)
         try:
             ftp.connect(self.host, self.ftp_port, timeout=30)
             ftp.login("bblp", self.code)
@@ -331,7 +373,14 @@ class LanLink:
         except ftplib.error_perm as e:
             if str(e).startswith("530"):
                 raise PrinterError("The printer rejected the access code (FTP login failed)")
+            if str(e)[:3] in ("553", "552"):
+                where = "a USB drive (FAT32 or exFAT)" if self.model in USB_STORAGE else "an SD card"
+                raise PrinterError(f"The printer has {NO_STORAGE}. Plug in {where} with free space ({e})")
             raise PrinterError(f"The printer refused the upload: {e}")
+        except ftplib.error_temp as e:
+            if str(e)[:3] == "452":
+                raise PrinterError(f"The printer has {NO_STORAGE}: its storage is full ({e})")
+            raise PrinterError(f"The printer broke off the upload: {e}")
         except (socket.timeout, TimeoutError):
             raise PrinterError(f"Timed out talking to the printer at {self.host}:{self.ftp_port}")
         except ssl.SSLError as e:
@@ -348,6 +397,11 @@ class LanLink:
 class PrinterError(AdapterError):
     """A failure the user can act on; surfaced by the API as a 502 with this message."""
 
+
+NO_STORAGE = "nowhere to save the print"          # also how a storage problem is recognised when it comes through a gateway
+USB_STORAGE = {"P2S", "H2D"}                      # models that keep network prints on a USB drive, not an SD card
+REUSE_TLS_SESSION = {"P2S"}
+NEW_START_COMMAND = {"P2S"}
 
 BUSY_STATES = {"RUNNING", "PREPARE", "PAUSE"}
 START_WAIT_S = 12
@@ -380,16 +434,38 @@ EXTERNAL_SLOT = 254      # Bambu's id for the external spool holder
 
 def _parse_tray(tray: dict[str, Any], slot: int) -> dict[str, Any]:
     ttype = AMS_TYPE_ALIASES.get(tray.get("tray_type", ""), tray.get("tray_type", ""))
-    return {"slot": slot, "type": ttype, "color": "#" + (tray.get("tray_color") or "888888")[:6].lower(), "remain": tray.get("remain", 100)}
+    # only a spool with Bambu's tag has a known weight: without one some printers send 0, which is not "empty"
+    untagged = "tag_uid" in tray and not str(tray["tag_uid"]).strip("0")
+    return {"slot": slot, "type": ttype, "color": "#" + (tray.get("tray_color") or "888888")[:6].lower(), "remain": -1 if untagged else tray.get("remain", 100)}
+
+
+def _slot(unit: int, tray: int) -> int:
+    return unit if unit >= 128 else unit * 4 + tray          # an AMS HT holds one spool and is numbered from 128
+
+
+def _merge_units(known: dict[int, dict[int, dict]], ams: dict[str, Any], delta: bool) -> dict[int, dict[int, dict]]:
+    """The AMS trays by unit and position. A full report replaces everything; a change keeps what it does not mention."""
+    out = {u: dict(t) for u, t in known.items()} if delta else {}
+    for unit in ams["ams"]:
+        u = int(unit.get("id", 0))
+        trays = out.setdefault(u, {})
+        for tray in unit.get("tray", []):
+            i = int(tray.get("id", 0))
+            only_id = not (set(tray) - {"id"})                # how a printer says a position is empty
+            trays[i] = {**trays.get(i, {}), **tray} if delta and not only_id and "tray_type" not in tray else dict(tray)
+    try:
+        there = int(str(ams["tray_exist_bits"]), 16)          # which positions hold a spool, as the printer sees it
+    except (KeyError, ValueError):
+        return out
+    for u, trays in out.items():
+        for i in trays:
+            if u < 4 and not there >> (u * 4 + i) & 1:
+                trays[i] = {"id": str(i)}
+    return out
 
 
 def _parse_ams(units: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    out = []
-    for unit in units:
-        base = int(unit.get("id", 0)) * 4
-        for tray in unit.get("tray", []):
-            out.append(_parse_tray(tray, base + int(tray.get("id", 0))))
-    return out
+    return [_parse_tray(t, _slot(u, i)) for u, trays in _merge_units({}, {"ams": units}, False).items() for i, t in trays.items()]
 
 
 def check_host(host: str, resolve: bool = True) -> None:

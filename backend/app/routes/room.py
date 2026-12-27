@@ -52,7 +52,8 @@ def _printer(p: dict[str, Any], held: dict[str, dict[str, Any]], user: dict[str,
             "eta": updated + remaining * 60 if busy and updated and isinstance(remaining, (int, float)) else None,
             "since": bed.get("since") if can_clear else None, "bed_at": bed.get("at"),
             "can_clear": can_clear and (user is None or permissions.can(user, "plate.clear", p["id"])),
-            "note": (p.get("maintenance") or {}).get("note") if show == "maintenance" else None,
+            "note": (p.get("maintenance") or {}).get("note") if show == "maintenance" else (p.get("attention") or {}).get("reason") if show == "attention"
+            else held[p["id"]].get("start_blocked") if show == "starting" else None,
             "loaded": [{"material": t["type"], "colour": (t.get("color") or "#888888")[:7], "name": colours.name((t.get("color") or "#888888")[:7])} for t in assign.trays(st)]}
 
 

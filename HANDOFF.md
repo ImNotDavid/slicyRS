@@ -261,3 +261,12 @@ From a usability audit. Covered by `backend/tests/test_usability.py`; checked in
 - **Simple workspace layout:** no side bar. Empty, everything is in the middle of the bed; with a model the choices are a card floating over the viewport (`.app.simple` in `shell.css`), as tall as its content.
 - **Staff menu:** `JobsPage.tsx` (Mine, Everyone, Needs approval; the menu counts prints waiting for this person) and `ManagePage.tsx` (one list of sections; `AdminSection.tsx` draws the admin ones; group operators see only Members). Old links are mapped in `MOVED` in `Shell.tsx`.
 - **Features** (`features.py`, Manage > Features): site-wide switches. `filament_tracking` off hides Spools, refuses the spool routes, and stops taking grams off spools and looking for spool failure patterns; spools are kept. Loaded colours, gram quotas and the cost report do not depend on it.
+
+## P2S connection (2026-12-27)
+
+A real P2S refused an upload (`553 Could not create file`) and showed no filament. Fixed from Bambu Studio's and the community clients' source; `test_p2s.py` covers it with a fake printer. **Not yet confirmed on the real P2S.**
+
+- The P2S saves network prints on a **USB drive** (FAT32 or exFAT); without a usable one it answers 553. `pipeline._set_printer_aside` then takes the printer out of the pool ("needs attention"), puts the job back for another printer and tells operators.
+- Filament (`LanLink._filament`): the external spool comes in `vir_slot`; reports with `msg` 1 carry only changes and are merged; a spool without Bambu's tag has an unknown weight (-1), not 0.
+- `REUSE_TLS_SESSION` and `NEW_START_COMMAND` in `bambulan.py` list the models that get the P2S file transfer and start command. The A1 family is unchanged.
+- Gateways used to drop the external spool. **Update the gateway together with the server.**
