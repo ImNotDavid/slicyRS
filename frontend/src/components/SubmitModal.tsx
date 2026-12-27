@@ -76,7 +76,7 @@ export default function SubmitModal({ spec, onClose, onDone, user }: Props) {
 
   if (!termsOk) return <TermsDialog onAccepted={() => setTermsOk(true)} onClose={close} />;
   return (
-    <Modal title="Submit to the print pool" onClose={close}>
+    <Modal title="Add to the pool with options" onClose={close}>
           {!job && !error && <p className="muted">Starting the preview…</p>}
           {job && !ready && !error && <p className="muted">Slicing a preview to estimate time and filament…</p>}
           {ready && (
@@ -126,7 +126,7 @@ export default function SubmitModal({ spec, onClose, onDone, user }: Props) {
           {error && <p className="form-error" role="alert">{error}</p>}
           {earliest && <button className="btn" onClick={() => { setBy(local(Math.ceil(earliest / 60) * 60 + 300)); setError(""); setEarliest(null); }}>Use the earliest likely time ({fmt(earliest)})</button>}
           <div className="row-actions">
-            <button className="btn primary" disabled={!ready || busy || tooLong || overQuota} onClick={submit}>Submit</button>
+            <button className="btn primary" disabled={!ready || busy || tooLong || overQuota} onClick={submit}>Add to pool</button>
             <button className="btn" onClick={close}>Cancel</button>
           </div>
     </Modal>

@@ -22,7 +22,6 @@ def audit(user, action, detail):
 BUSY = {"RUNNING", "PREPARE", "PAUSE", "SLICING"}
 ENDED = {"FINISH", "FAILED"}
 STATES = ("occupied", "clear", "unknown")
-CHECKLIST = ("bed_empty", "plate_matches", "filament_matches")
 
 
 def get(printer: dict[str, Any]) -> dict[str, Any]:
@@ -66,7 +65,7 @@ def reset_all() -> int:
     n = 0
     for p in store.printers.all():
         if get(p)["state"] != "unknown":
-            set_state(p["id"], "unknown", "restart", confidence="low")
+            set_state(p["id"], "unknown", "restart", confidence="low", was=get(p)["state"])
             n += bool(p.get("enabled", True))
     return n
 
@@ -79,7 +78,7 @@ def tell_after_restart(n: int, now: float | None = None) -> None:
         return
     store.settings.put("restart_told", {"at": now})
     notify.emit("plate_waiting", f"{n} plate(s) to check after a server restart", "The server restarted, so it no longer knows whether the build plates "
-                "are empty. No print starts until someone confirms them on the Fleet page.", link="/#/fleet")
+                "are empty. No print starts until someone looks and confirms them on the Print room page.", link="/#/room")
 
 
 def last_plate(printer_id: str) -> list[dict[str, Any]]:
@@ -98,24 +97,27 @@ def can_set(user: dict[str, Any], printer_id: str) -> bool:
     return permissions.can(user, "plate.clear", printer_id)
 
 
-def confirm_clear(printer_id: str, user: dict[str, Any], checklist: dict[str, bool]) -> dict[str, Any]:
+def confirm_clear(printer_id: str, user: dict[str, Any], seen_at: float | None = None) -> dict[str, Any]:
+    """Someone says the plate is empty: one press, by anyone who may use the printer (owner decision). `seen_at` is the plate's `at`
+    as their page showed it, so a page left open cannot clear a newer print by mistake."""
     if not can_set(user, printer_id):
-        raise PermissionError("Only the owner of the last print, an operator or an admin can confirm the plate is clear")
-    from . import permissions
-    staff = permissions.can(user, "plate.mark_occupied", printer_id)      # an owner can only vouch for their own part being gone
-    missing = [k for k in (CHECKLIST if staff else CHECKLIST[:1]) if not checklist.get(k)]
-    if missing:
-        raise ValueError("Tick every item before confirming: " + ", ".join(m.replace("_", " ") for m in missing))
+        raise PermissionError("This printer is only for other groups")
     p = store.printers.get(printer_id) or {}
     if (p.get("status") or {}).get("state") in BUSY:
         raise ValueError("The printer is printing; the plate cannot be clear")
-    others = {j["owner_email"] for j in last_plate(printer_id) if j.get("owner_email")} - {user["email"]}
+    bed = get(p)
+    if bed["state"] == "clear":
+        return bed                                   # two people pressed it: nothing left to do
+    if seen_at is not None and abs((bed.get("at") or 0) - seen_at) > 1e-3:
+        raise ValueError("Something changed on this printer since your page loaded. Look at the plate again")
+    held_a_print = "occupied" in (bed["state"], bed.get("was"))
+    others = {j["owner_email"] for j in last_plate(printer_id) if j.get("owner_email") and held_a_print} - {user["email"]}
     set_state(printer_id, "clear", "manual", by=user["email"])
     audit(user, "bed_clear", f"{p.get('name')}: confirmed clear")
     from . import notify
-    for email in others:                 # a shared plate: tell the other owners who cleared it, so they stop looking for their part
-        notify.emit("plate_cleared", f"{p.get('name')} was cleared", f"{user['email']} confirmed the plate on {p.get('name')} is clear, "
-                    "which included your part. You do not need to collect it from the printer.", owners=[email])
+    for email in others:                 # someone else took the part off: tell its owner, so they know where to look
+        notify.emit("plate_cleared", f"Your part was taken off {p.get('name')}", f"{user.get('name') or user['email']} cleared the plate on {p.get('name')} "
+                    "so the next print could start. Look for your part near the printer.", owners=[email])
     return store.printers.get(printer_id)["bed"]
 
 
@@ -151,5 +153,5 @@ def reminders(now: float | None = None) -> int:
             store.printers.update(p["id"], bed={**bed, "operators_notified": now})
             sent += notify.emit("plate_waiting", f"{p['name']} is waiting to be cleared",
                                 f"{p['name']} finished a print and its plate has not been cleared for {cfg['operator_delay_min']} minutes. "
-                                f"You can clear it at any time.", link="/#/fleet")
+                                f"You can clear it at any time.", link="/#/room")
     return sent

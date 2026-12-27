@@ -111,22 +111,12 @@ def test_submitting_what_was_just_sliced_does_not_slice_it_again(client, two):
     assert changed["phase"] != "previewed" or not changed.get("preview")   # anything different is sliced afresh
 
 
-def test_an_owner_only_confirms_the_plate_is_empty_but_staff_confirm_everything(client, two):
-    member = make_user(client, "plate.member@imperial.ac.uk")
-    me, pid = member.get("/api/me").json(), two["p1s"]
-    store.jobs.put("done1", {"id": "done1", "name": "x", "phase": "printed", "printer_id": pid, "owner_id": me["id"], "started_at": time.time(), "created": 1})
-    bedstate.set_state(pid, "occupied", "printer")
-    assert member.post(f"/api/printers/{pid}/bed/clear", json={}).status_code == 400
-    assert member.post(f"/api/printers/{pid}/bed/clear", json={"bed_empty": True}).status_code == 200
-    assert client.post(f"/api/printers/{pid}/bed/clear", json={"bed_empty": True}).status_code == 400
-
-
 def test_staff_can_clear_a_failed_plate_and_put_the_printer_back_in_one_go_but_owners_cannot(client, two):
     member = make_user(client, "ready.member@imperial.ac.uk")
     me, pid = member.get("/api/me").json(), two["p1s"]
     store.jobs.put("bad1", {"id": "bad1", "name": "x", "phase": "failed", "printer_id": pid, "owner_id": me["id"], "started_at": time.time(), "created": 1})
     upkeep.flag_attention(pid, "the last print failed")
-    member.post(f"/api/printers/{pid}/bed/clear", json={"bed_empty": True, "ready": True})
+    member.post(f"/api/printers/{pid}/bed/clear", json={"ready": True})
     assert upkeep.unavailable(store.printers.get(pid))
     client.post(f"/api/printers/{pid}/bed/clear", json={**CLEAR, "ready": True})
     assert upkeep.unavailable(store.printers.get(pid)) is None
@@ -217,3 +207,82 @@ def test_polled_lookups_use_an_index(tmp_path):
         sql, args = _where("jobs", where)
         plan = " ".join(r[3] for r in db.conn.execute(f"EXPLAIN QUERY PLAN SELECT body FROM docs WHERE {sql} ORDER BY rowid", args))
         assert "docs_" in plan, (where, plan)
+
+
+def test_someone_else_clearing_tells_the_owner_and_a_stale_page_cannot_clear_a_newer_print(client, two):
+    owner, helper = make_user(client, "left.behind@imperial.ac.uk"), make_user(client, "helper@imperial.ac.uk")
+    me, pid = owner.get("/api/me").json(), two["p1s"]
+    store.jobs.put("left1", {"id": "left1", "name": "x", "phase": "printed", "printer_id": pid, "owner_id": me["id"], "owner_email": me["email"], "started_at": time.time(), "created": 1})
+    bedstate.set_state(pid, "occupied", "printer", finished=True)
+    seen = next(p for p in helper.get("/api/room").json()["printers"] if p["id"] == pid)
+    assert seen["show"] == "collect" and seen["can_clear"] and not seen["mine"]
+    assert helper.post(f"/api/printers/{pid}/bed/clear", json={"seen_at": seen["bed_at"] - 60}).status_code == 400
+    mailer.outbox.clear()
+    assert helper.post(f"/api/printers/{pid}/bed/clear", json={"seen_at": seen["bed_at"]}).status_code == 200
+    assert ["taken off" in m["subject"] for m in mailer.outbox if m["to"] == me["email"]] == [True]
+    mailer.outbox.clear()
+    bedstate.reset_all()                                      # it was clear before the restart: nobody's part is on it any more
+    assert next(p for p in helper.get("/api/room").json()["printers"] if p["id"] == pid)["show"] == "check"
+    helper.post(f"/api/printers/{pid}/bed/clear", json={})
+    assert not [m for m in mailer.outbox if m["to"] == me["email"]]
+
+
+def test_members_only_add_to_the_pool_and_operators_have_the_options(client, two):
+    member = make_user(client, "plain.member@imperial.ac.uk")
+    m = upload(member, VALID / "cube_binary.stl").json()["id"]
+
+    def previewed():
+        jid = member.post("/api/jobs/preview", json={"model_id": m, "filament": "PLA"}).json()["id"]
+        end = time.time() + 30
+        while member.get(f"/api/jobs/{jid}").json()["phase"] != "previewed" and time.time() < end:
+            time.sleep(0.1)
+        return jid
+    assert member.get("/api/me").json()["can"]["print_options"] is False and client.get("/api/me").json()["can"]["print_options"] is True
+    jid = previewed()
+    for extra in ({"timelapse": True}, {"allow_batching": True}, {"pickup_by": time.time() + 9e5}):
+        assert member.post(f"/api/jobs/{jid}/submit", json=extra).status_code == 403
+    assert member.post(f"/api/jobs/{jid}/submit", json={}).status_code == 200
+
+
+def test_the_print_room_shows_names_briefly_and_no_files(client, two):
+    member = make_user(client, "room.member@imperial.ac.uk")
+    uid = member.get("/api/me").json()["id"]
+    store.users.update(uid, name="Nina Maria Novice")
+    pid = two["p1s"]
+    store.jobs.put("r1", {"id": "r1", "name": "secret-thing.stl", "phase": "printing", "printer_id": pid, "owner_id": uid, "started_at": time.time(), "created": 1})
+    store.printers.update(pid, status={"state": "RUNNING", "progress": 40, "remaining_min": 12, "updated": 1000.0, "ams": []})
+    jid = pooled_job(member.get("/api/me").json(), "waiting", time.time())
+    store.jobs.update(jid, name="hidden-name.stl")
+    r = client.get("/api/room")
+    p = next(p for p in r.json()["printers"] if p["id"] == pid)
+    assert p["show"] == "printing" and p["who"] == ["Nina N."] and p["eta"] == 1720.0 and not p["can_clear"]
+    assert next(n for n in r.json()["next"] if n["id"] == jid)["who"] == "Nina N."
+    assert "secret-thing" not in r.text and "hidden-name" not in r.text and "@" not in r.text
+
+
+def test_the_wall_screen_needs_its_link_and_can_only_look(client, two):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    anon = TestClient(app)
+    client.delete("/api/admin/screen")
+    assert anon.get("/api/screen").status_code == 404 and anon.get("/api/room").status_code == 401
+    key = client.post("/api/admin/screen").json()["key"]
+    assert anon.get("/api/screen", headers={"X-Screen-Key": key}).json()["printers"]
+    assert anon.post(f"/api/printers/{two['p1s']}/bed/clear", json={}, headers={"X-Screen-Key": key}).status_code == 401
+    new = client.post("/api/admin/screen").json()["key"]
+    assert new != key and anon.get("/api/screen", headers={"X-Screen-Key": key}).status_code == 404
+    assert make_user(client, "screen.member@imperial.ac.uk").get("/api/admin/screen").status_code == 403
+
+
+def test_a_newer_preview_replaces_the_older_one_but_only_your_own(client, two):
+    member, other = make_user(client, "again.member@imperial.ac.uk"), make_user(client, "again.other@imperial.ac.uk")
+    m = upload(member, VALID / "cube_binary.stl").json()["id"]
+    _, a = slice_model(member, m)
+    _, b = slice_model(member, m, scale=1.1, replaces=a["id"])
+    assert store.jobs.get(a["id"]) is None and b["state"] == "done"
+    mo = upload(other, VALID / "cube_binary.stl").json()["id"]
+    slice_model(other, mo, replaces=b["id"])
+    assert store.jobs.get(b["id"])
+    store.jobs.update(b["id"], draft=False)                   # it was really printed: never dropped
+    slice_model(member, m, replaces=b["id"])
+    assert store.jobs.get(b["id"])

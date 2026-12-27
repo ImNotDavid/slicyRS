@@ -8,7 +8,7 @@ import trimesh
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
-from .. import bedstate, goals, jobstate, meshio, permissions, plates, store, thumbnail
+from .. import bedstate, goals, jobstate, meshio, permissions, plates, printcontrol, store, thumbnail
 from ..catalog import FIELDS, job_nozzle
 from ..defaults import ui_defaults
 from ..storage import JOBS, MODELS, files
@@ -71,6 +71,7 @@ def job_page(job_id: str, user: dict = User):
         "mine": job.get("owner_id") == user["id"],
         "can_manage": permissions.can(user, "job.manage", job),
         "can_pause": job.get("phase") == "printing" and permissions.can(user, "print.pause", job),
+        "can_release": printcontrol.can_release(job) and permissions.can(user, "print.stop", job),
         "can_stop": job.get("phase") == "printing" and permissions.can(user, "print.stop", job),
         "cause": job.get("cause"),
         "can_explain": _failed(job) and not (job.get("result") or {}).get("stopped_by") and permissions.can(user, "failures.explain", job),
@@ -99,7 +100,7 @@ def job_page(job_id: str, user: dict = User):
         "photo": f"/api/jobs/{job['id']}/photo.jpg?t={int(lead.get('photo_at') or 0)}" if _photo_path(lead) else None,   # 2.7
         "camera": bool(printer and _has_camera(printer)),
         "can_print": permissions.can(user, "print.direct", job),
-        "is_staff_plate": bool(printer and permissions.can(user, "plate.mark_occupied", printer["id"])),
+        "bed_at": bed.get("at"),
         "timelapse": (f"/api/jobs/{job['id']}/timelapse" if _timelapse_path(lead) else None),
         "timelapse_type": (lead.get("timelapse_file") or "").rsplit(".", 1)[-1] or None,
         "timelapse_wanted": bool(job.get("timelapse") or lead.get("timelapse_wanted")),

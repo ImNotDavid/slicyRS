@@ -1,19 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { BarChart3, Bell, Box, Users, BadgeCheck, CircleDot, ClipboardList, Columns3, Home, ListChecks, LogOut, MoreHorizontal, Package, Moon, PanelLeft, Printer as PrinterIcon, ShieldCheck, Sun, SunMoon } from "lucide-react";
+import { BarChart3, Bell, Box, Users, BadgeCheck, CircleDot, ClipboardList, Columns3, Home, LayoutGrid, ListChecks, LogOut, MoreHorizontal, Package, Moon, PanelLeft, Printer as PrinterIcon, ShieldCheck, Sun, SunMoon } from "lucide-react";
 import { api, type Catalog, type Job, type JobPage as JobPageData, type Printer, type User, type UserCan } from "./api";
 import JobPage from "./components/JobPage";
-import QueuePage from "./components/QueuePage";
+import RoomPage from "./components/RoomPage";
 import HomePage from "./components/HomePage";
 import PartsPage from "./components/PartsPage";
-import FilamentPage from "./components/FilamentPage";
 import DashboardPage from "./components/DashboardPage";
 import MyGroupsPage from "./components/MyGroupsPage";
 import AccountGroups from "./components/AccountGroups";
 import ApprovalsPage from "./components/ApprovalsPage";
 import App from "./App";
 import { poll } from "./poll";
-import FleetModal from "./components/FleetModal";
 import { Harry, Lettermark } from "./components/Brand";
 import NotifyPrefs from "./components/NotifyPrefs";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -21,22 +19,25 @@ import JobsGrid from "./components/JobsGrid";
 import AdminModal from "./components/AdminModal";
 
 const PHONE_TABS = 4;      // owner decision: on a phone, four tabs plus More
-type Page = "home" | "workspace" | "jobs" | "parts" | "groups" | "approvals" | "alljobs" | "queue" | "job" | "fleet" | "filament" | "dashboard" | "admin";
+type Page = "home" | "workspace" | "room" | "jobs" | "parts" | "groups" | "approvals" | "alljobs" | "job" | "dashboard" | "admin";
 type Theme = "auto" | "light" | "dark";
-const TITLES: Record<Page, string> = { home: "Home", workspace: "Workspace", jobs: "My jobs", parts: "My parts", groups: "My groups", approvals: "Approvals", alljobs: "All jobs", queue: "Queue", job: "Job", fleet: "Fleet", filament: "Filament", dashboard: "Dashboard", admin: "Admin" };
-const HASH: Record<Page, string> = { home: "home", workspace: "workspace", jobs: "jobs", parts: "parts", groups: "groups", approvals: "approvals", alljobs: "all-jobs", queue: "queue", job: "jobs", fleet: "fleet", filament: "filament", dashboard: "dashboard", admin: "admin" };
+const TITLES: Record<Page, string> = { home: "Home", workspace: "Workspace", room: "Print room", jobs: "My jobs", parts: "My parts", groups: "My groups", approvals: "Approvals", alljobs: "All jobs", job: "Job", dashboard: "Dashboard", admin: "Admin" };
+const HASH: Record<Page, string> = { home: "home", workspace: "workspace", room: "room", jobs: "jobs", parts: "parts", groups: "groups", approvals: "approvals", alljobs: "all-jobs", job: "jobs", dashboard: "dashboard", admin: "admin" };
 
 // pages only some people have: Fleet for operators and admins, Admin for admins
 // pages only some people have (3.0: from the person's rights in their groups)
-const allowed = (p: Page, can: UserCan) => (p === "admin" || p === "dashboard" ? can.admin : p === "alljobs" ? can.all_jobs : p === "queue" ? can.queue
-  : p === "filament" ? can.filament : p === "fleet" ? can.fleet : p === "groups" ? can.manage_groups.length > 0 : p === "approvals" ? !!can.approve : true);
-// routes: #/workspace, #/jobs, #/jobs/<id>, #/all-jobs, #/fleet, #/admin
-const readRoute = (can: UserCan): { page: Page; jobId: string | null } => {
-  const [head, id] = window.location.hash.replace(/^#\/?/, "").split("/");
+const allowed = (p: Page, can: UserCan) => (p === "admin" || p === "dashboard" ? can.admin : p === "alljobs" ? can.all_jobs
+  : p === "groups" ? can.manage_groups.length > 0 : p === "approvals" ? !!can.approve : true);
+// routes: #/workspace, #/room, #/room/spools, #/jobs, #/jobs/<id>, #/all-jobs, #/admin; `sub` is what follows the page
+// Fleet, Queue and Filament became the Print room; their links are in emails already sent
+const MOVED: Record<string, [string, string | null]> = { fleet: ["room", null], queue: ["room", null], filament: ["room", "spools"] };
+const readRoute = (can: UserCan): { page: Page; sub: string | null } => {
+  const parts = window.location.hash.replace(/^#\/?/, "").split("/");
+  const [head, id] = MOVED[parts[0]] ?? parts;
   if ((head === "jobs" || head === "job") && id)      // "job" was used in older emails
-    return { page: "job", jobId: id };
+    return { page: "job", sub: id };
   const p = (Object.keys(HASH) as Page[]).find((k) => HASH[k] === head && k !== "job");
-  return { page: p && allowed(p, can) ? p : "home", jobId: null };     // owner decision (2.18): everyone lands on Home
+  return { page: p && allowed(p, can) ? p : "home", sub: id ?? null };     // owner decision (2.18): everyone lands on Home
 };
 const storedTheme = (): Theme => { try { return (localStorage.getItem("theme") as Theme) || "auto"; } catch { return "auto"; } };
 
@@ -45,7 +46,6 @@ export default function Shell({ user, onSignOut, onUserChanged }: { user: User; 
   const isAdmin = user.role === "admin";
   const can: UserCan = user.can ?? { all_jobs: !!user.operator || isAdmin, queue: !!user.operator || isAdmin, filament: !!user.operator || isAdmin,
     fleet: !!user.operator || isAdmin, manage_groups: [], admin: isAdmin };
-  const isOperator = can.fleet;
   const [route, setRoute] = useState(() => readRoute(can));
   const [groupsOpen, setGroupsOpen] = useState(false);
   const page = route.page;
@@ -71,8 +71,8 @@ export default function Shell({ user, onSignOut, onUserChanged }: { user: User; 
   const refreshPrinters = useCallback(() => api.printers().then(setPrinters).catch(() => {}), []);
   useEffect(() => {
     if ((page === "admin" || page === "job" || page === "jobs" || page === "alljobs") && !catalog) api.catalog().then(setCatalog).catch(() => {});
-    if ((page === "filament") && !catalog) api.catalog().then(setCatalog).catch(() => {});
-    if (page !== "fleet" && page !== "admin" && page !== "filament") return;
+    if (page === "room" && can.filament && !catalog) api.catalog().then(setCatalog).catch(() => {});
+    if (page !== "admin" && !(page === "room" && (can.fleet || can.filament))) return;
     return poll(refreshPrinters, 5000);
   }, [page, catalog, refreshPrinters]);
 
@@ -80,13 +80,10 @@ export default function Shell({ user, onSignOut, onUserChanged }: { user: User; 
   const openJobPage = (id: string) => { window.location.hash = "/jobs/" + id; };
   // staff pages carry the yellow staff marker so nobody mistakes them for something every member has
   const items: { id: Page; icon: typeof Box; staff?: string }[] = [
-    { id: "home", icon: Home }, { id: "workspace", icon: Box }, { id: "jobs", icon: ListChecks }, { id: "parts", icon: Package },
+    { id: "home", icon: Home }, { id: "workspace", icon: Box }, { id: "room", icon: LayoutGrid }, { id: "jobs", icon: ListChecks }, { id: "parts", icon: Package },
     ...(can.manage_groups.length ? [{ id: "groups" as Page, icon: Users, staff: "Group operators" }] : []),
     ...(can.approve ? [{ id: "approvals" as Page, icon: BadgeCheck, staff: "Group operators" }] : []),
     ...(can.all_jobs ? [{ id: "alljobs" as Page, icon: ClipboardList, staff: "Operators and admins only" }] : []),
-    ...(can.queue ? [{ id: "queue" as Page, icon: Columns3, staff: "Operators and admins only" }] : []),
-    ...(can.fleet ? [{ id: "fleet" as Page, icon: PrinterIcon, staff: "Operators and admins only" }] : []),
-    ...(can.filament ? [{ id: "filament" as Page, icon: CircleDot, staff: "Operators and admins only" }] : []),
     ...(isAdmin ? [{ id: "dashboard" as Page, icon: BarChart3, staff: "Admins only" }] : []),
     ...(isAdmin ? [{ id: "admin" as Page, icon: ShieldCheck, staff: "Admins only" }] : []),
   ];
@@ -128,7 +125,7 @@ export default function Shell({ user, onSignOut, onUserChanged }: { user: User; 
         <div className="side-foot">
           <div className="hatch-strip" aria-hidden="true" />
           {page === "workspace" && <button className="nav expand" title={wide ? "Collapse menu" : "Expand menu"} aria-label={wide ? "Collapse menu" : "Expand menu"} onClick={() => setWide(!wide)}><PanelLeft size={18} /></button>}
-          <button className="nav" title={`Theme: ${theme}. Click for ${nextTheme}`} aria-label={`Theme: ${theme}`} onClick={() => setTheme(nextTheme)}><ThemeIcon size={18} /><span>Theme: {theme}</span></button>
+          <button className="nav theme" title={`Theme: ${theme}. Click for ${nextTheme}`} aria-label={`Theme: ${theme}`} onClick={() => setTheme(nextTheme)}><ThemeIcon size={18} /><span>Theme: {theme}</span></button>
           <Menu.Root>
             <Menu.Trigger className="who-box" aria-label="Account menu">
               <span className="av">{initials}</span>
@@ -139,6 +136,7 @@ export default function Shell({ user, onSignOut, onUserChanged }: { user: User; 
                 <div className="menu-head"><strong>{user.name || user.email}</strong><span className="muted">{user.email}</span></div>
                 <Menu.Item className="menu-item" onSelect={() => setGroupsOpen(true)}><Users size={16} /> My groups</Menu.Item>
                 <Menu.Item className="menu-item" onSelect={() => setPrefsOpen(true)}><Bell size={16} /> Notifications</Menu.Item>
+                <Menu.Item className="menu-item phone-only" onSelect={() => setTheme(nextTheme)}><ThemeIcon size={16} /> Theme: {theme}</Menu.Item>
                 <Menu.Item className="menu-item" onSelect={onSignOut}><LogOut size={16} /> Sign out</Menu.Item>
                 <Menu.Item className="menu-item" onSelect={async () => { await api.logoutAll().catch(() => {}); onSignOut(); }}><LogOut size={16} /> Sign out all devices</Menu.Item>
               </Menu.Content>
@@ -158,16 +156,14 @@ export default function Shell({ user, onSignOut, onUserChanged }: { user: User; 
         <main className="page">
           {page !== "job" && <header className="page-head"><h1>{TITLES[page]}</h1>{staffNote ? <span className="staff-tag">{staffNote}</span> : <span className="hatch-chip wide" aria-hidden="true" />}</header>}
           {page === "jobs" && <JobsGrid scope="mine" catalog={catalog} onOpen={openJobPage} />}
-          {page === "queue" && can.queue && <QueuePage onOpenJob={openJobPage} />}
+          {page === "room" && <RoomPage can={can} tab={route.sub} catalog={catalog} printers={printers} onPrintersChanged={refreshPrinters} onOpenJob={openJobPage} />}
           {page === "groups" && can.manage_groups.length > 0 && <MyGroupsPage />}
           {page === "approvals" && can.approve && <ApprovalsPage onOpenJob={openJobPage} />}
-          {page === "filament" && can.filament && <FilamentPage catalog={catalog} printers={printers} />}
           {page === "dashboard" && isAdmin && <DashboardPage catalog={catalog} />}
           {page === "home" && <HomePage user={user} go={(p) => go(p)} onOpenJob={openJobPage} />}
           {page === "parts" && <PartsPage onUse={(id, add) => setPartRequest({ id, add })} onOpenJob={openJobPage} />}
           {page === "alljobs" && can.all_jobs && <JobsGrid scope="all" catalog={catalog} onOpen={openJobPage} />}
-          {page === "job" && route.jobId && <JobPage id={route.jobId} catalog={catalog} onBack={() => window.history.back()} onReuse={setReuseRequest} />}
-          {page === "fleet" && isOperator && <FleetModal inline printers={printers} onChanged={refreshPrinters} onOpenJob={openJobPage} />}
+          {page === "job" && route.sub && <JobPage id={route.sub} catalog={catalog} onBack={() => window.history.back()} onReuse={setReuseRequest} />}
           {page === "admin" && isAdmin && (catalog ? <AdminModal inline catalog={catalog} me={user} onPrintersChanged={refreshPrinters} /> : <p className="muted">Loading…</p>)}
         </main>
       )}

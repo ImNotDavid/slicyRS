@@ -52,6 +52,10 @@ export type HomeData = {
   fleet?: { by_state: Record<string, number>; needs_attention: { id: string; name: string; why: string }[]; maintenance: { id: string; name: string; note: string }[];
     plates_to_clear: { id: string; name: string; state: Bed["state"] }[]; at_risk: number; flags?: FailureFlag[] };
 };
+export type RoomPrinter = { id: string; name: string; show: "free" | "printing" | "paused" | "starting" | "collect" | "failed" | "check" | "attention" | "maintenance" | "offline";
+  who: string[]; mine: boolean; job_id: string | null; percent: number | null; remaining_min: number | null; eta: number | null; since: number | null; bed_at: number | null; can_clear: boolean;
+  note: string | null; loaded: { material: string; colour: string; name: string }[] };
+export type Room = { at: number; url: string; waiting: number; printers: RoomPrinter[]; next: { id: string; who: string; mine: boolean; what: string; time_s: number }[]; notices: string[] };
 export type SavedPart = { id: string; name: string; created: number | null; last_used: number | null; dims: [number, number, number] | null; folder_id: string | null;
   available: boolean; size: number; jobs: number; printed: number; last_job: { id: string; name: string; phase: string; filament: string } | null };
 export type PartFolder = { id: string; name: string; count: number };
@@ -75,12 +79,12 @@ export const CAUSE_LABELS: Record<string, string> = {      // keep in step with 
   quality: "Finished, but the quality was bad", on_purpose: "Stopped on purpose", other: "Something else" };
 export type JobPart = { model_id: string | null; name: string; available: boolean; rotation?: [number, number, number]; scale?: number; position?: [number, number] };
 export type JobPage = {
-  job: Job; mine: boolean; can_manage: boolean; can_pause: boolean; can_stop: boolean; cause: FailureCause | null; can_explain: boolean; owner: string | null; goal: { id: string; name: string } | null; preset: string; filament: string; nozzle_mm: number;
+  job: Job; mine: boolean; can_manage: boolean; can_pause: boolean; can_stop: boolean; can_release: boolean; cause: FailureCause | null; can_explain: boolean; owner: string | null; goal: { id: string; name: string } | null; preset: string; filament: string; nozzle_mm: number;
   changed_settings: { key: string; label: string; value: number | string | boolean; default: number | string | boolean | null; unit?: string }[];
   settings: Record<string, number | string | boolean>; parts: JobPart[]; shared_with: { name: string; owner?: string }[];
   printer: { id: string; name: string; model: string; bed_type: string } | null; estimate_s: number | null; actual_s: number | null;
   filament_g: number | null; layers: number | null; result: Job["result"]; gcode: boolean; files_deleted: boolean; plate_to_clear: boolean;
-  can_print: boolean; is_staff_plate: boolean; photo: string | null; camera: boolean; timelapse: string | null; timelapse_type: string | null; timelapse_wanted: boolean; events: JobEvent[]; live: Live | null;
+  can_print: boolean; bed_at: number | null; photo: string | null; camera: boolean; timelapse: string | null; timelapse_type: string | null; timelapse_wanted: boolean; events: JobEvent[]; live: Live | null;
 };
 export type Gateway = { id: string; name: string; created: number | null; last_seen: number | null; version?: string | null; online: boolean; printers: string[] };
 export type PrinterInput = {
@@ -88,7 +92,7 @@ export type PrinterInput = {
   hardened_nozzle?: boolean; enabled?: boolean; bed_type?: string; nozzle_mm?: number; gateway?: string | null; status?: Printer["status"]; groups?: string[];
 };
 export type MyGroup = { id: string; name: string; default: boolean; main: boolean; max_print_h?: number | null; role_id: string | null; role: string; rights: string[] };
-export type UserCan = { all_jobs: boolean; queue: boolean; filament: boolean; fleet: boolean; approve?: boolean; manage_groups: string[]; admin: boolean };
+export type UserCan = { all_jobs: boolean; queue: boolean; filament: boolean; fleet: boolean; approve?: boolean; manage_groups: string[]; admin: boolean; print_options?: boolean };
 export type User = { id: string; email: string; name: string; role: "admin" | "user"; operator?: boolean; active: boolean; invited_by: string | null; created: number; last_login: number | null;
   groups?: MyGroup[]; main_group?: string; can?: UserCan; terms_needed?: boolean };
 export type QuotaPart = { allowance: number; used: number; left: number; share: number; warn: boolean } | null;
@@ -216,7 +220,7 @@ export const api = {
     post("/api/assign", { ...plate, filament, nozzle_mm, colour }).then(j<AssignResult>),
   arrange: (parts: PartPayload[], printer_model: string, filament: string, preset: string) =>
     post("/api/plate/arrange", { parts, printer_model, filament, preset }).then(j<{ parts: { position: [number, number]; rotation_z: number }[] }>),
-  slice: (body: PlateSpec & { filament: string; preset: string; settings: Record<string, unknown>; printer_id?: string; goal?: string | null; colour?: string | null }) =>
+  slice: (body: PlateSpec & { filament: string; preset: string; settings: Record<string, unknown>; printer_id?: string; goal?: string | null; colour?: string | null; replaces?: string }) =>
     post("/api/slice", body).then(j<Job>),
   draft: (body: PlateSpec & { filament: string; preset: string; settings: Record<string, unknown>; goal?: string | null }) =>
     post("/api/jobs/preview", body).then(j<Job>),
@@ -232,10 +236,15 @@ export const api = {
   changeColour: (id: string, colour: string) => post(`/api/jobs/${id}/colour`, { colour }).then(j<Job>),
   events: (id: string) => fetch(`/api/jobs/${id}/events`).then(j<JobEvent[]>),
   setMaintenance: (id: string, on: boolean, note = "") => post(`/api/printers/${id}/maintenance`, { on, note }).then(j<Printer>),
-  controlPrint: (jobId: string, action: "pause" | "resume" | "stop") => post(`/api/jobs/${jobId}/${action}`).then(j<{ ok: boolean; done: boolean; state: string }>),
+  controlPrint: (jobId: string, action: "pause" | "resume" | "stop" | "release") => post(`/api/jobs/${jobId}/${action}`).then(j<{ ok: boolean; done: boolean; state: string }>),
   queueBoard: () => fetch("/api/queue").then(j<{ lanes: QueueLane[]; at: number }>),
   queueMove: (job_id: string, lane: string, index: number) => post("/api/queue/move", { job_id, lane, index }).then(j<{ ok: boolean; lane: string; position: number }>),
   queueReset: () => post("/api/queue/reset").then(j<{ ok: boolean; reset: number }>),
+  room: () => fetch("/api/room").then(j<Room>),
+  screen: (key: string) => fetch("/api/screen", { headers: { "X-Screen-Key": key } }).then(j<Room>),
+  screenLink: () => fetch("/api/admin/screen").then(j<{ key: string | null }>),
+  newScreenLink: () => post("/api/admin/screen").then(j<{ key: string }>),
+  removeScreenLink: () => send("DELETE", "/api/admin/screen").then(j<{ key: null }>),
   home: () => fetch("/api/home").then(j<HomeData>),
   addNotice: (text: string, level: "info" | "warning", until?: number | null) => post("/api/admin/notices", { text, level, until: until ?? null }).then(j<HomeData["notices"][number]>),
   deleteNotice: (id: string) => send("DELETE", `/api/admin/notices/${id}`).then(j<{ ok: boolean }>),
@@ -281,7 +290,7 @@ export const api = {
   setPrices: (per_kg: Record<string, number | null>) => send("PUT", "/api/admin/costs/prices", { per_kg }).then(j<Record<string, number>>),
   loadedFilament: () => fetch("/api/filament/loaded").then(j<LoadedMaterial[]>),
   markReady: (id: string) => post(`/api/printers/${id}/ready`).then(j<Printer>),
-  bedClear: (id: string, c: { bed_empty: boolean; plate_matches: boolean; filament_matches: boolean; ready?: boolean; cause?: string | null; cause_note?: string }) => post(`/api/printers/${id}/bed/clear`, c).then(j<Bed>),
+  bedClear: (id: string, c: { seen_at?: number | null; ready?: boolean }) => post(`/api/printers/${id}/bed/clear`, c).then(j<Bed>),
   bedOccupied: (id: string) => post(`/api/printers/${id}/bed/occupied`).then(j<Bed>),
   pipeline: () => fetch("/api/admin/pipeline").then(j<PipelineSettings>),
   savePipeline: (s: Partial<PipelineSettings>) => send("PUT", "/api/admin/pipeline", s).then(j<PipelineSettings>),

@@ -1,7 +1,7 @@
 import type { Part } from "./plate";
 
 /** The plate a person is working on, kept in this browser so a refresh or signing in again does not lose it. */
-export type Draft = { parts: Part[]; filament: string; colour: string | null; preset: string; goal: string | null; settings: Record<string, number | string | boolean>; step: number };
+export type Draft = { parts: Part[]; filament: string; colour: string | null; preset: string; goal: string | null; settings: Record<string, number | string | boolean> };
 
 const key = (userId: string) => `plate:${userId}`;
 export const loadDraft = (userId: string): Draft | null => {

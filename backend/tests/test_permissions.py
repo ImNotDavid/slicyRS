@@ -35,7 +35,7 @@ def test_preset_delete_owner_or_admin_for_shared_only():
     assert permissions.can(ADMIN, "preset.delete", shared_by_other) and not permissions.can(ADMIN, "preset.delete", {"owner_id": "m2", "scope": "user"})
 
 
-def test_plate_clear_operators_or_any_owner_on_the_latest_plate():
+def test_anyone_may_clear_a_plate_unless_the_printer_is_for_other_groups():
     pid = uuid.uuid4().hex[:8]
     store.printers.put(pid, {"id": pid, "name": "P", "model": "P1S"})
     for owner in ("m1", "m2"):
@@ -43,7 +43,11 @@ def test_plate_clear_operators_or_any_owner_on_the_latest_plate():
         store.jobs.put(jid, {"id": jid, "name": "x", "owner_id": owner, "printer_id": pid, "started_at": 50, "created": 50})
     stranger = {"id": "m3", "role": "user", "active": True}
     assert permissions.can(MEMBER, "plate.clear", pid) and permissions.can(OTHER, "plate.clear", pid) and permissions.can(OP, "plate.clear", pid)
-    assert not permissions.can(stranger, "plate.clear", pid)
+    assert permissions.can(stranger, "plate.clear", pid)
+    store.groups.put("g-only", {"id": "g-only", "name": "Only"})
+    store.printers.update(pid, groups=["g-only"])
+    assert not permissions.can(stranger, "plate.clear", pid) and permissions.can(ADMIN, "plate.clear", pid)
+    store.groups.delete("g-only")
 
 
 def test_disabled_accounts_can_do_nothing():

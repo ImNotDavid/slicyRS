@@ -38,7 +38,7 @@ export function statusOf(j: Job): Status {
 
 /** The one line that says what happens next. */
 function nextLine(j: Job, s: Status): string {
-  if (j.plate_to_clear) return s.key === "fail" ? "It failed: take it off the plate and confirm the plate is empty" : "Ready: collect it and confirm the plate is empty";
+  if (j.plate_to_clear) return s.key === "fail" ? "It failed: take it off the plate" : "Ready: take it off the plate";
   if (j.result?.outcome === "failed") return j.result.layer != null && j.result.total_layers ? `Stopped at layer ${j.result.layer} of ${j.result.total_layers}` : "Stopped before the end";
   if (j.phase === "awaiting_approval") return "Waiting for a group operator to approve it";
   if (s.key === "wait") return j.waiting_for ?? (j.phase === "assigned" ? `Going to ${j.printer_name}` : "Waiting for a free printer");

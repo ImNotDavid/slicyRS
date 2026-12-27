@@ -9,7 +9,7 @@ import { poll } from "../poll";
 const minutes = (s: number | null) => (s == null ? "—" : s < 600 ? "under 10 min" : s < 3600 ? `about ${Math.round(s / 600) * 10} min` : `about ${Math.round(s / 1800) / 2} h`);
 
 /** Home (2.18): where everyone lands. Members: their jobs, how busy the pool is, notices. Staff also: fleet numbers. */
-export default function HomePage({ user, go, onOpenJob }: { user: User; go: (page: "workspace" | "jobs" | "fleet" | "queue" | "approvals") => void; onOpenJob: (id: string) => void }) {
+export default function HomePage({ user, go, onOpenJob }: { user: User; go: (page: "workspace" | "room" | "jobs" | "approvals") => void; onOpenJob: (id: string) => void }) {
   const [h, setH] = useState<HomeData | null>(null);
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
@@ -47,6 +47,11 @@ export default function HomePage({ user, go, onOpenJob }: { user: User; go: (pag
         <ArrowRight size={34} aria-hidden="true" />
       </button>
 
+      {h.pool.plates_to_check > 0 && h.pool.printers_free === 0 && (
+        <div className="notice warning" role="status"><AlertTriangle size={18} /><span>{h.pool.plates_to_check === 1 ? "A printer is" : `${h.pool.plates_to_check} printers are`} waiting for an empty plate. In the print room? You can free one up.</span>
+          <button className="btn" onClick={() => go("room")}>Print room</button></div>
+      )}
+
       <section className="stats-strip" aria-label="The print pool">
         <div className="stat"><span className="lbl">Printers free now</span><b>{h.pool.printers_free} of {h.pool.printers}</b><span>{[h.pool.plates_to_check && `${h.pool.plates_to_check} waiting for a plate check`, h.pool.printers_out && `${h.pool.printers_out} out of service`].filter(Boolean).join(", ") || "all in service"}</span></div>
         <div className="stat"><span className="lbl">Jobs waiting</span><b>{h.pool.jobs_waiting}</b><span>in the pool</span></div>
@@ -58,7 +63,7 @@ export default function HomePage({ user, go, onOpenJob }: { user: User; go: (pag
           <div className="card-head"><h3>My jobs</h3><button className="chip" onClick={() => go("jobs")}>All my jobs</button></div>
           {nothing && <div className="empty-state small-empty"><Harry height={40} /><p>Nothing on the go. <button className="job-link" onClick={() => go("workspace")}>Start in the Workspace</button>.</p></div>}
           {h.mine.to_collect.map((j) => (
-            <button key={j.id} className="home-row collect" onClick={() => onOpenJob(j.id)}><span className="tg tg-y">{j.phase === "failed" ? "Failed" : "Collect"}</span><b>{j.name}</b><span className="muted">{j.printer_name}: {j.phase === "failed" ? "take it off the plate, then confirm it is empty" : "collect it, then confirm the plate is empty"}</span></button>
+            <button key={j.id} className="home-row collect" onClick={() => onOpenJob(j.id)}><span className="tg tg-y">{j.phase === "failed" ? "Failed" : "Collect"}</span><b>{j.name}</b><span className="muted">{j.printer_name}: {j.phase === "failed" ? "take it off, then press the button" : "take it off, then press the button"}</span></button>
           ))}
           {h.mine.printing.map((j) => (
             <button key={j.id} className="home-row" onClick={() => onOpenJob(j.id)}><span className="tg">Printing</span><b>{j.name}</b>
@@ -100,13 +105,13 @@ export default function HomePage({ user, go, onOpenJob }: { user: User; go: (pag
 
         {h.fleet && (
           <section className="job-card staff-card" aria-label="Fleet">
-            <div className="card-head"><h3>Fleet <span className="staff-tag">Staff</span></h3><button className="chip" onClick={() => go("queue")}>Queue</button></div>
+            <div className="card-head"><h3>Fleet <span className="staff-tag">Staff</span></h3><button className="chip" onClick={() => go("room")}>Print room</button></div>
             <div className="fleet-states">{Object.entries(h.fleet.by_state).map(([k, n]) => <span key={k} className="tg">{k.toLowerCase()} {n}</span>)}</div>
-            {h.fleet.needs_attention.map((p) => <button key={p.id} className="home-row collect" onClick={() => go("fleet")}><span className="tg tg-y">Attention</span><b>{p.name}</b><span className="muted">{p.why}</span></button>)}
-            {h.fleet.plates_to_clear.length > 0 && <button className="home-row collect" onClick={() => go("fleet")}><span className="tg tg-y">Plates</span>
+            {h.fleet.needs_attention.map((p) => <button key={p.id} className="home-row collect" onClick={() => go("room")}><span className="tg tg-y">Attention</span><b>{p.name}</b><span className="muted">{p.why}</span></button>)}
+            {h.fleet.plates_to_clear.length > 0 && <button className="home-row collect" onClick={() => go("room")}><span className="tg tg-y">Plates</span>
               <b>{h.fleet.plates_to_clear.length === 1 ? "1 plate to check" : `${h.fleet.plates_to_clear.length} plates to check`}</b><span className="muted">{h.fleet.plates_to_clear.map((p) => p.name).join(", ")}: nothing starts there until someone confirms the plate is empty</span></button>}
-            {h.fleet.maintenance.map((p) => <button key={p.id} className="home-row quiet" onClick={() => go("fleet")}><span className="tg">Maintenance</span><b>{p.name}</b><span className="muted">{p.note}</span></button>)}
-            {(h.fleet.flags ?? []).map((f, i) => <button key={i} className="home-row collect" onClick={() => go("fleet")}><span className="tg tg-y">Pattern</span><b>{f.what}</b><span className="muted">{f.text}</span></button>)}
+            {h.fleet.maintenance.map((p) => <button key={p.id} className="home-row quiet" onClick={() => go("room")}><span className="tg">Maintenance</span><b>{p.name}</b><span className="muted">{p.note}</span></button>)}
+            {(h.fleet.flags ?? []).map((f, i) => <button key={i} className="home-row collect" onClick={() => go("room")}><span className="tg tg-y">Pattern</span><b>{f.what}</b><span className="muted">{f.text}</span></button>)}
             {h.fleet.at_risk > 0 && <p className="muted small-text">{h.fleet.at_risk} job{h.fleet.at_risk > 1 ? "s" : ""} may miss the pickup time.</p>}
             {!h.fleet.needs_attention.length && !h.fleet.plates_to_clear.length && !h.fleet.maintenance.length && <p className="muted">Nothing needs you right now.</p>}
           </section>

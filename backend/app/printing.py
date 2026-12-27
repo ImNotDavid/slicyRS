@@ -32,7 +32,7 @@ def start(job: dict[str, Any], bundle: Path, actor: dict[str, Any] | None, requi
     bed = bedstate.get(printer)["state"]
     if bed == "occupied" or (require_clear and bed != "clear"):
         raise PrintBlocked(409, f"The build plate on {printer['name']} has not been confirmed clear. "
-                                f"Remove the previous print, then confirm the plate is clear (its owner on the job's page, an operator on the Fleet page).")
+                                f"Remove the previous print, then press Plate is empty on the Print room page.")
     link = adapter.get(job["printer_id"])
     if link is None:
         raise PrintBlocked(409, "This printer has no live connection (an admin must add its IP, serial and access code); "

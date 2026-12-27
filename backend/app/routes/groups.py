@@ -18,7 +18,7 @@ def me_extra(user: dict[str, Any]) -> dict[str, Any]:
     """What the web app needs to know about the person's groups and staff rights (menus, Submit dialog)."""
     from .. import terms
     return {"groups": G.describe(user), "main_group": G.main_group(user), "terms_needed": terms.needed(user),
-            "can": {"all_jobs": G.any_right(user, "see_all"), "queue": G.any_right(user, "queue"), "filament": G.any_right(user, "filament"),
+            "can": {"all_jobs": G.any_right(user, "see_all"), "queue": G.any_right(user, "queue"), "filament": G.any_right(user, "filament"), "print_options": G.any_right(user, "print_options"),
                     "fleet": G.is_staff(user), "approve": G.any_right(user, "approve"), "manage_groups": sorted(G.groups_with(user, "members")), "admin": G.is_admin(user)}}
 
 

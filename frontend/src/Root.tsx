@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type AuthConfig, type User } from "./api";
 import Shell from "./Shell";
+import WallScreen from "./components/WallScreen";
 import { Harry, Lettermark } from "./components/Brand";
 
 const LOGIN_ERRORS: Record<string, string> = {
@@ -13,6 +14,11 @@ const LOGIN_ERRORS: Record<string, string> = {
 };
 
 export default function Root() {
+  const [screenKey] = useState(() => /^#\/?screen\/([\w-]+)$/.exec(window.location.hash)?.[1]);      // the wall screen has no account
+  return screenKey ? <WallScreen screenKey={screenKey} /> : <Account />;
+}
+
+function Account() {
   const [user, setUser] = useState<User | null>(null);
   const [ready, setReady] = useState(false);
 

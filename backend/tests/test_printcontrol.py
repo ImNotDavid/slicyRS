@@ -120,3 +120,55 @@ def test_the_gateway_passes_commands_to_its_printer_link():
     agent.links = {"p1": type("L", (), {"control": lambda self, a: a == "pause"})()}
     assert agent.handle_control({"printer_id": "p1", "action": "pause"}) == {"ok": True, "done": True}
     assert agent.handle_control({"printer_id": "nope", "action": "pause"})["ok"] is False
+
+
+def _stuck(pid, jobs, state="PREPARE"):
+    store.printers.update(pid, status={"state": state, "subtask_name": "pc-" + pid})
+    for j in jobs:
+        store.jobs.update(j, started_at=time.time() - 3600)
+
+
+def test_a_job_the_printer_is_not_printing_can_be_released(client, printing):
+    make, _ = printing
+    oc, owner = user(client, "pc.stuck@imperial.ac.uk")
+    sc, _u = user(client, "pc.stuck.other@imperial.ac.uk")
+    pid, (jid,) = make([owner])
+    _stuck(pid, [jid])
+    assert oc.post(f"/api/jobs/{jid}/cancel").status_code == 409
+    assert oc.get(f"/api/jobs/{jid}/page").json()["can_release"] is True
+    assert sc.post(f"/api/jobs/{jid}/release").status_code in (403, 404)
+    assert oc.post(f"/api/jobs/{jid}/release").status_code == 200
+    j = store.jobs.get(jid)
+    assert j["phase"] == "unknown" and "pc.stuck@imperial.ac.uk" in j["result"]["summary"]
+    assert oc.post(f"/api/jobs/{jid}/release").status_code == 409                       # only once
+
+
+@pytest.mark.parametrize("state", ["RUNNING", "PAUSE"])
+def test_a_real_print_cannot_be_released(client, printing, state):
+    make, _ = printing
+    oc, owner = user(client, "pc.real@imperial.ac.uk")
+    pid, (jid,) = make([owner])
+    _stuck(pid, [jid], state)
+    assert oc.post(f"/api/jobs/{jid}/release").status_code == 409
+    store.printers.update(pid, status={"state": "PREPARE"})
+    store.jobs.update(jid, started_at=time.time() - 60)                                 # a print does prepare for a few minutes
+    assert oc.post(f"/api/jobs/{jid}/release").status_code == 409
+
+
+def test_releasing_a_shared_plate_releases_every_job_on_it(client, printing):
+    make, _ = printing
+    _, a = user(client, "pc.rel.a@imperial.ac.uk")
+    _, b = user(client, "pc.rel.b@imperial.ac.uk")
+    pid, jobs = make([a, b])
+    _stuck(pid, jobs)
+    assert client.post(f"/api/jobs/{jobs[1]}/release").status_code == 200              # an admin
+    assert [store.jobs.get(j)["phase"] for j in jobs] == ["unknown", "unknown"]
+
+
+def test_a_final_report_without_a_print_name_ends_the_job(client, printing):
+    make, _ = printing
+    _, owner = user(client, "pc.noname@imperial.ac.uk")
+    pid, (jid,) = make([owner])
+    _stuck(pid, [jid])
+    outcomes.on_status(pid, {"state": "FAILED", "subtask_name": ""})
+    assert store.jobs.get(jid)["phase"] == "unknown"

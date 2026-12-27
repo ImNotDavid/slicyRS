@@ -29,6 +29,7 @@ class SliceIn(TransformIn):
     settings: dict[str, Any] = {}
     goal: str | None = None        # the one-click goal the settings came from, kept for the job page
     printer_id: str | None = None  # manual override; otherwise auto-assigned
+    replaces: str | None = None    # the person's previous slice of this plate: out of date now, so it is dropped (and skipped if not started)
     colour: str | None = Field(None, max_length=40)   # the loaded colour the person chose; None or "any" = whatever is loaded
 
 
@@ -85,6 +86,10 @@ def start_slice(body: SliceIn, user: dict = User):
         raise HTTPException(400, why)
     body.settings = {k: v for k, v in body.settings.items() if k not in SERVER_MANAGED_SETTINGS}
 
+    old = store.jobs.get(body.replaces) if body.replaces else None
+    if old and old.get("draft") and old.get("direct") and old.get("owner_id") == user["id"]:
+        jobstate.discard(old["id"])
+
     if (plate := plate_of(body)):
         return _slice_plate(body, plate, user)
     mesh = _transformed(body.model_id, body.rotation, body.scale, user)
@@ -133,6 +138,8 @@ def start_slice(body: SliceIn, user: dict = User):
 
 def _do_slice(job_id: str, workdir: Path, input_path: Path, printer_model: str, body: SliceIn, bed_type: str,
               placements: list[tuple[Path, tuple[float, float]]] | None = None) -> None:
+    if store.jobs.get(job_id) is None:
+        return                          # replaced by a newer slice while it waited its turn
     # only what the user changed goes to the slicer, so the printer's own profile stays in charge of everything else;
     # the plate is fixed by the assigned printer, so the sliced file always matches what is physically installed
     overrides = effective_overrides(body.preset, body.settings, bed_type)
@@ -446,6 +453,8 @@ def submit_job(job_id: str, body: SubmitIn, user: dict = User):
     gid = body.group_id or groups_mod.main_group(user)
     if not groups_mod.in_group(user, gid):
         raise HTTPException(403, "You are not in that group")
+    if body.pickup_by is not None or body.allow_batching or body.timelapse:
+        permissions.require(user, "print.options", gid, message="Your role in that group only adds prints to the pool: no pickup time, timelapse or shared plate")
     pinned = None
     if body.printer_id:
         permissions.require(user, "printer.pick", gid, message="Your role in that group does not let you choose a printer")
@@ -555,17 +564,17 @@ def explain_failure(job_id: str, body: CauseIn, user: dict = User):
 
 @router.post("/api/jobs/{job_id}/{action}")
 def control_print(job_id: str, action: str, user: dict = User):
-    """Pause, resume or stop a running print (2.4). Owners, operators and admins may pause and resume; a shared plate can only
+    """Pause, resume or stop a running print (2.4), or release a job the printer is not printing. Owners, operators and admins may pause and resume; a shared plate can only
     be stopped by an operator or admin."""
     from .. import printcontrol
-    if action not in ("pause", "resume", "stop"):
+    if action not in ("pause", "resume", "stop", "release"):
         raise HTTPException(404, "Not found")
     job = _viewable_job(job_id, user)
-    permissions.require(user, "print.stop" if action == "stop" else "print.pause", job,
-                        message="A shared plate can only be stopped by an operator or admin" if action == "stop" and permissions.can(user, "print.pause", job)
+    permissions.require(user, "print.stop" if action in ("stop", "release") else "print.pause", job,
+                        message="A shared plate can only be stopped by an operator or admin" if action in ("stop", "release") and permissions.can(user, "print.pause", job)
                         else "You cannot control this print")
     try:
-        return printcontrol.run(job, action, user)
+        return printcontrol.release(job, user) if action == "release" else printcontrol.run(job, action, user)
     except printcontrol.ControlError as e:
         raise HTTPException(e.status, e.message)
 

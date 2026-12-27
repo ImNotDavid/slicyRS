@@ -28,6 +28,14 @@ def two_users(client):
 
 # ----------------------------------------------------------------------------- the rules
 
+@pytest.fixture(autouse=True)
+def members_may_share_plates(client):
+    """Sharing a plate is an extra option that a role has to allow."""
+    store.roles.update("member", rights=["print_options"])
+    yield
+    store.roles.update("member", rights=[])
+
+
 def test_footprints_are_packed_with_gaps_and_may_turn(client):
     bed = (180, 180, 180)
     assert plates.footprints_fit([(20, 20, 20)] * 6, bed)

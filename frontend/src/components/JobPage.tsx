@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Camera, Download, Pause, Play, Repeat, Square, X } from "lucide-react";
 import { api, CAUSE_LABELS, gcodeUrl, type Catalog, type JobPage as Page } from "../api";
 import Viewport from "./Viewport";
-import PlateCheck from "./PlateCheck";
+import PlateButton from "./PlateButton";
 import LiveProgress from "./LiveProgress";
 import CameraView from "./CameraView";
 import { statusOf } from "./JobsGrid";
@@ -24,8 +24,8 @@ type Tab = "settings" | "history" | "files";
 /** One sentence on where the job is and what happens next. */
 function statusLine(p: Page): string {
   const j = p.job;
-  if (p.plate_to_clear && statusOf(j).key === "fail") return `${j.result?.summary ?? `The print on ${p.printer?.name} failed.`} When it is safe, take what is left off the plate and confirm it is empty.`;
-  if (p.plate_to_clear) return `Ready on ${p.printer?.name}. Collect it, then confirm the plate is empty so the next print can start.`;
+  if (p.plate_to_clear && statusOf(j).key === "fail") return `${j.result?.summary ?? `The print on ${p.printer?.name} failed.`} When it is safe, take what is left off the plate, then press the button.`;
+  if (p.plate_to_clear) return `Ready on ${p.printer?.name}. Take it off the plate, then press the button so the next print can start.`;
   if (j.result) return j.result.summary;
   switch (j.phase) {
     case "awaiting_approval": return `Waiting for a group operator to approve it, because ${j.approval?.reasons.join(" and ") ?? "the group asks for approval"}.`;
@@ -52,11 +52,11 @@ export default function JobPage({ id, catalog, onBack, onReuse }: {
   const [view, setView] = useState<"toolpaths" | "photo" | "camera" | "timelapse">("toolpaths");
   const [tab, setTab] = useState<Tab>("settings");
   const [allSettings, setAllSettings] = useState(false);
-  const [clearing, setClearing] = useState(false);
   const [busy, setBusy] = useState("");
   const [cause, setCause] = useState("");
   const [causeNote, setCauseNote] = useState("");
-  const control = async (action: "pause" | "resume" | "stop") => {
+  const control = async (action: "pause" | "resume" | "stop" | "release") => {
+    if (action === "release" && !confirm("Only do this if the printer is not printing this job. It closes the job and frees the printer once the plate is confirmed empty.")) return;
     if (action === "stop" && !confirm("Stop this print? It cannot be resumed, and the part on the plate is lost.")) return;
     setBusy(action); setErr("");
     try { const r = await api.controlPrint(id, action); if (!r.done) alert("Sent. The printer has not confirmed yet; check its screen if nothing changes."); }
@@ -96,10 +96,11 @@ export default function JobPage({ id, catalog, onBack, onReuse }: {
           {!p.mine && p.owner && <p className="muted">Owner: {p.owner}</p>}
         </div>
         <div className="job-actions">
-          {p.plate_to_clear && p.printer && <button className="btn primary" aria-expanded={clearing} onClick={() => setClearing(!clearing)}>{p.is_staff_plate ? "Confirm plate is clear" : "I have collected it"}</button>}
+          {p.plate_to_clear && p.printer && <PlateButton printerId={p.printer.id} seenAt={p.bed_at} label={p.mine ? "I have taken it" : "Plate is empty"} onDone={load} />}
           {p.mine && <button className={"btn" + (p.plate_to_clear ? "" : " primary")} onClick={() => onReuse(p)}><Repeat size={14} /> Same settings again</button>}
           {p.gcode && p.can_manage && <a className="btn" href={gcodeUrl(id)}><Download size={14} /> Download G-code</a>}
           {p.can_manage && j.phase && CANCELLABLE.includes(j.phase) && <button className="btn danger" onClick={() => confirm(`Cancel ${j.name}?`) && api.cancel(id).then(load)}><X size={14} /> Cancel job</button>}
+          {p.can_release && <button className="btn danger" disabled={!!busy} onClick={() => control("release")}><X size={14} /> Not printing</button>}
         </div>
       </header>
       {p.can_manage && (j.phase === "pooled" || j.phase === "awaiting_approval") && <ColourChange job={j} onChanged={load} />}
@@ -115,7 +116,6 @@ export default function JobPage({ id, catalog, onBack, onReuse }: {
           <LiveProgress live={p.live} full />
         </section>
       )}
-      {clearing && p.printer && <PlateCheck printerId={p.printer.id} staff={p.is_staff_plate} askCause={p.can_explain && !p.cause} onDone={() => { setClearing(false); load(); }} />}
       {(p.can_explain || p.cause) && (
         <section className="cause-card" aria-label="Why it failed">
           <span className="lbl">Why did it fail?</span>

@@ -27,6 +27,33 @@ def recent_control(job: dict[str, Any], action: str, now: float | None = None) -
     return c if c.get("action") == action and (now or time.time()) - (c.get("at") or 0) < RECENT_S else None
 
 
+def can_release(job: dict[str, Any], now: float | None = None) -> bool:
+    """A job shown as printing may be closed by hand once it is old enough, unless the printer says it is really printing."""
+    from .outcomes import MOVED_ON_AFTER_S
+    state = ((store.printers.get(job.get("printer_id") or "") or {}).get("status") or {}).get("state")
+    return (job.get("phase") == "printing" and state not in ("RUNNING", "PAUSE")
+            and (now or time.time()) - (job.get("started_at") or 0) > MOVED_ON_AFTER_S)
+
+
+def release(job: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
+    """Close a job that is shown as printing though the printer is not printing it, so it stops holding the printer. Works
+    whatever the printer reports or if it cannot be reached; the plate must still be confirmed clear."""
+    if not can_release(job):
+        raise ControlError(409, "This print is running, paused or was only just started; use Stop instead")
+    from . import outcomes
+    lead = store.jobs.get(job.get("batch_lead") or "") or job          # a shared plate ends as a whole
+    outcomes.mark_unknown(lead, f"{user['email']} said the printer is not printing this.")
+    link = adapter.get(job["printer_id"]) if job.get("printer_id") else None
+    if hasattr(link, "request_full_status"):        # what we hold for the printer is probably out of date
+        try:
+            link.request_full_status()
+        except Exception:
+            pass                                    # the job is released either way
+    from .auth import audit
+    audit(user, "print_release", f"{job['name']} on {job.get('printer_name')}")
+    return {"ok": True, "done": True, "state": ((store.printers.get(job.get("printer_id") or "") or {}).get("status") or {}).get("state")}
+
+
 def run(job: dict[str, Any], action: str, user: dict[str, Any]) -> dict[str, Any]:
     if action not in ALLOWED_FROM:
         raise ControlError(400, "Unknown command")

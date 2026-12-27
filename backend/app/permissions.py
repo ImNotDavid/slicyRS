@@ -12,7 +12,8 @@ everything. A job belongs to a group; a printer is shared (governed by the defau
     print.direct            "queue" in the job's group: starting a print now skips the pool   job
     print.stop              as print.pause, but an owner only if the plate is not shared      job
     model.use               the model's uploader, or an admin                                 model
-    plate.clear             an owner on the printer's latest plate, or "plates" for it        printer id
+    print.options           "print_options" in the group the print is for                     group id
+    plate.clear             everyone who may use the printer (owner decision)                 printer id
     plate.mark_occupied     "plates" for the printer                                          printer id (or none: any)
     printer.see_people      "people" for the printer (none: in any group)                     printer (optional)
     printer.see_connection  site admin                                                        -
@@ -34,7 +35,7 @@ from fastapi import HTTPException
 from . import groups as G
 
 ACTIONS = {"admin", "job.see_all", "job.view", "job.manage", "print.pause", "print.stop", "print.direct", "model.use", "plate.clear",
-           "plate.mark_occupied", "printer.see_people", "printer.see_connection", "printer.maintain", "printer.pick",
+           "plate.mark_occupied", "print.options", "printer.see_people", "printer.see_connection", "printer.maintain", "printer.pick",
            "queue.manage", "filament.manage", "failures.view", "failures.explain", "group.members", "preset.share", "preset.delete", "job.approve"}
 
 
@@ -92,10 +93,11 @@ def can(user: dict[str, Any], action: str, target: Any = None) -> bool:
     if action == "print.direct":
         return bool(target) and "queue" in G.rights_in(user, G.job_group(target))
     if action == "plate.clear":
-        if _printer_right(user, "plates", target):
-            return True
-        from .bedstate import last_plate     # local import: bedstate asks this module too
-        return any(j.get("owner_id") == user["id"] for j in last_plate(target))   # any one owner may clear a shared plate
+        from . import store
+        p = store.printers.get(target)
+        return bool(p) and G.user_can_use(user, p)
+    if action == "print.options":
+        return bool(target) and "print_options" in G.rights_in(user, target)
     if action == "plate.mark_occupied":
         return _printer_right(user, "plates", target)
     if action == "printer.see_people":

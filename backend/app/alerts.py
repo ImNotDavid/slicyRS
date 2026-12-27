@@ -21,7 +21,7 @@ def _alert(kind: str, p: dict[str, Any], jobs: list[dict[str, Any]], what: str, 
     who = ", ".join(sorted(set(_owners(jobs))))
     notify.emit(kind, f"{p['name']}: {what}",
                 f"{what.capitalize()} while printing {names}.{(' ' + detail) if detail else ''}\n\nGo to the printer and check it.",
-                owners=_owners(jobs), link=f"/#/jobs/{jobs[0]['id']}", operator_link="/#/fleet", job=jobs[0], skip=skip,
+                owners=_owners(jobs), link=f"/#/jobs/{jobs[0]['id']}", operator_link="/#/room", job=jobs[0], skip=skip,
                 operator_body=f"{p['name']}: {what} ({who}, {names}).{(' ' + detail) if detail else ''}")
 
 

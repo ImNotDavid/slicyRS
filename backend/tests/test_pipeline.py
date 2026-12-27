@@ -7,7 +7,7 @@ from app import adapter, allocator, bambu, bedstate, jobstate, outcomes, pipelin
 from app.bambu import PrinterLink
 from conftest import VALID, make_user, upload
 
-CLEAR = {"bed_empty": True, "plate_matches": True, "filament_matches": True}
+CLEAR = {}            # one press, nothing to fill in
 
 
 def stl():
@@ -197,13 +197,9 @@ def test_a_finished_print_leaves_the_plate_occupied_and_it_stays_confirmed_clear
     assert store.printers.get(pid)["bed"]["state"] == "clear"
 
 
-def test_clearing_needs_the_full_checklist_and_the_right_person(client, fleet):
+def test_anyone_clears_a_plate_with_one_press(client, fleet):
     pid = fleet["mini"]
-    assert client.post(f"/api/printers/{pid}/bed/clear", json={"bed_empty": True}).status_code == 400
     stranger = make_user(client, "stranger@imperial.ac.uk")
-    r = stranger.post(f"/api/printers/{pid}/bed/clear", json=CLEAR)
-    assert r.status_code == 403
-    client.patch(f"/api/admin/users/{stranger.get('/api/me').json()['id']}", json={"operator": True})
     assert stranger.post(f"/api/printers/{pid}/bed/clear", json=CLEAR).status_code == 200
     assert any(a["action"] == "bed_clear" for a in client.get("/api/admin/audit").json())
 

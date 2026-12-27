@@ -95,8 +95,9 @@ Besides slicing for a printer you pick (**SLICE**), a part can be **submitted to
 
 Every phase change is an event (`GET /api/jobs/{id}/events`, **History** in the Jobs list). **Bed state** (`occupied`, `clear`, `unknown`) is kept per
 printer: a running or finished print makes it `occupied`, a server restart makes it `unknown`, and the owner of the last print, an operator or an admin confirms it
-clear: staff on the Fleet page (three checks, several printers at once if they like), an owner on their job's page (one tick: the plate is empty). Operators are chosen by an admin (Admin > Users). Admin > Pipeline holds the margins and delays and shows statistics
-(usage per user and printer, estimate accuracy, queue wait, pickup times met). **Print now** (starting a slice directly, ahead of the pool) needs the queue right (operators), a plate confirmed `clear`, and obeys the group's longest print.
+clear with one press (**Plate is empty**, on the Print room page or the job's page). Anyone who may use the printer can; if it was not their part, its owner is emailed. Operators are chosen by an admin (Admin > Users). Admin > Pipeline holds the margins and delays and shows statistics
+(usage per user and printer, estimate accuracy, queue wait, pickup times met). **Print room** shows every printer, whose print is on it (first name and initial, no file names) and what is next; operators also run the printers, the queue and the spools from it. An admin can make a secret link there for a screen on the wall: no account, look only.
+Members add prints to the pool with one button; pickup time, timelapse and shared plates need the role right "Extra options when submitting" (operators have it). **Print now** (starting a slice directly, ahead of the pool) needs the queue right (operators), a plate confirmed `clear`, and obeys the group's longest print.
 
 Slicing for the pool runs through a database task queue. By default the web process runs the workers itself (`SLICE_WORKERS`, default 2). For a separate worker,
 set `EMBED_WORKERS=0` on the web process and run `python -m app.worker` against the same data directory; a worker that dies mid-slice loses nothing (its task

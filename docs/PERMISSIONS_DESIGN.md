@@ -41,7 +41,8 @@ These are today's actions from `permissions.py`, reorganised as rights a role ca
 - see all jobs of the group
 - manage jobs of the group (cancel, stop)
 - pause and resume prints
-- clear plates, mark plates occupied
+- mark plates occupied (everyone may clear a plate: owner decision, 2026-12-27)
+- extra options when submitting (pickup time, timelapse, shared plates); members only add to the pool
 - printer maintenance and mark ready
 - manage the queue (reorder, line up)
 - manage filament

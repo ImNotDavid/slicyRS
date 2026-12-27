@@ -210,7 +210,7 @@ def test_idle_printer_ends_a_print_that_never_ran(client, me):
     report(pid, state="PREPARE", subtask_name="stuck-ee")
     assert result(jid) is None
     report(pid, state="IDLE")
-    assert result(jid)["outcome"] == "unknown" and "idle" in result(jid)["summary"]
+    assert result(jid)["outcome"] == "unknown" and "not printing" in result(jid)["summary"]
     assert store.jobs.get(jid)["phase"] == "unknown"
 
 

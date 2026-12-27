@@ -18,7 +18,7 @@ RIGHTS: dict[str, str] = {
     "manage_jobs": "Cancel the group's jobs",
     "pause": "Pause, resume and stop the group's prints",
     "pick_printer": "Choose a specific printer when submitting",
-    "plates": "Clear plates and mark them occupied",
+    "plates": "Mark plates occupied (anyone may clear one)",
     "maintain": "Maintenance and mark printers ready",
     "queue": "Reorder the queue and line jobs up",
     "people": "See who is using each printer",
@@ -26,13 +26,14 @@ RIGHTS: dict[str, str] = {
     "filament": "Manage filament",
     "failures": "See failure patterns and record why prints failed",
     "share_presets": "Share presets with everyone",
+    "print_options": "Extra options when submitting: pickup time, timelapse, shared plates",
     "approve": "Approve or reject prints that need approval",                      # 3.3
     "needs_approval": "Their prints need approval before reaching a printer",     # 3.3: a restriction, not a power
 }
 RESTRICTIONS = {"needs_approval"}      # rights that limit a person; admins never have them
 STAFF_RIGHTS = {"see_all", "pause", "plates", "maintain", "queue", "people", "filament", "failures"}   # "is an operator somewhere"
-OPERATOR_DEFAULT = ["see_all", "pause", "plates", "maintain", "queue", "people", "filament", "failures", "members", "approve"]   # today's operator + managing the group
-ADDED_TO_OPERATOR = ["approve"]        # rights introduced later that an existing Operator role gets once (3.3)
+OPERATOR_DEFAULT = ["see_all", "pause", "plates", "maintain", "queue", "people", "filament", "failures", "members", "approve", "print_options"]   # today's operator + managing the group
+ADDED_TO_OPERATOR = ["approve", "print_options"]        # rights introduced later that an existing Operator role gets once (3.3)
 BUILTIN = {
     "admin": {"name": "Admin", "locked": True, "desc": "Every right everywhere. Cannot be edited; at least one active admin must exist."},
     "operator": {"name": "Operator", "locked": False, "desc": "Runs printers and manages their group."},

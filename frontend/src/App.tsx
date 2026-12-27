@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  AlertTriangle, ArrowDownToLine, Sparkles, Box, ChevronDown, ChevronUp, Download, FolderOpen, ListChecks, Maximize, Menu, Move3d, Pause, Play, Printer as PrinterIcon,
-  RotateCcw, RotateCw, Scaling, Layers, ShieldCheck, LogOut,
-} from "lucide-react";
+import { AlertTriangle, ArrowDownToLine, Copy, Download, Layers, Maximize, Move3d, Pause, Play, Printer as PrinterIcon, RotateCcw, RotateCw, Scaling, Sparkles, X } from "lucide-react";
 import { api, gcodeUrl, modelUrl, type AssignResult, type Catalog, type Job, type JobPage, type LoadedMaterial, type Printer, type Transform, type User } from "./api";
 import { colourName } from "./colours";
 import { IDENTITY, MAX_PARTS, newPart, payload, plateSpec, type Part } from "./plate";
@@ -11,13 +8,15 @@ import Viewport from "./components/Viewport";
 import { TRAVEL, type FeatureInfo } from "./gcode";
 import SettingsPanel from "./components/SettingsPanel";
 import SavedPresets from "./components/SavedPresets";
-import SupportControl, { SUPPORT_KEYS } from "./components/SupportControl";
 import { fmtTime } from "./format";
+import { quarterTurn } from "./turn";
 import { loadDraft, saveDraft } from "./draft";
 import { poll } from "./poll";
 import SubmitModal from "./components/SubmitModal";
+import TermsDialog from "./components/TermsDialog";
 
 type Value = number | string | boolean;
+const SUPPORT_KEYS = ["enable_support", "support_type", "support_on_build_plate_only", "support_threshold_angle", "support_critical_regions_only"];   // kept when the goal changes
 const SUPPORT_AT = 15;                         // percent of the surface overhanging from which the guided view switches supports on
 const PLAY_SECONDS = 12;                       // a full run through the visible layers in the G-code playback
 // 2.5: rough wait before a printer could start this, for the printer menu
@@ -96,12 +95,11 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
   const [layerCount, setLayerCount] = useState(0);
   const [layerRange, setLayerRange] = useState<[number, number]>([0, 0]);
   const [fitSignal, setFitSignal] = useState(0);
-  const [infoOpen, setInfoOpen] = useState(() => window.innerWidth > 900);
-  const [modal, setModal] = useState<null | "submit">(null);
+  const [modal, setModal] = useState<null | "submit" | "terms">(null);
   const isAdmin = user.role === "admin";
   const [workflow, setWorkflowState] = useState<"guided" | "full">(() => { try { return localStorage.getItem("workflow") === "full" ? "full" : "guided"; } catch { return "guided"; } });
-  const setWorkflow = (w: "guided" | "full") => { setWorkflowState(w); try { localStorage.setItem("workflow", w); } catch { /* not remembered */ } };
-  const [step, setStep] = useState(1);
+  const simple = workflow === "guided";                  // one screen with the choices that matter; "full" is the advanced view
+  const setWorkflow = (w: "guided" | "full") => { setWorkflowState(w); setTool(null); setPickFace(false); setShowOverhang(false); if (w === "guided") setManualPrinter(""); try { localStorage.setItem("workflow", w); } catch { /* not remembered */ } };
   const criticalTouched = useRef(false);                 // once the person sets it themselves, the guided default stops applying
   const [uploading, setBusy] = useState(false);
   const [slicing, setSlicing] = useState(false);
@@ -174,7 +172,7 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
   // Any input change invalidates the previous slice.
   const sliceRun = useRef(0);
   const [sliceError, setSliceError] = useState("");
-  useEffect(() => { sliceRun.current++; setSlicing(false); setSliceError(""); setJob(null); setGcode(null); setMode("prepare"); }, [parts, filament, colour, preset, settings, manualPrinter]);
+  useEffect(() => { sliceRun.current++; setSlicing(false); setSliceError(""); setJob(null); setGcode(null); setMode("prepare"); }, [parts, filament, simple ? null : colour, preset, settings, manualPrinter]);   // the colour does not change the toolpaths, only (in the advanced view) the printer
 
   const chosenId = manualPrinter || assignment?.chosen || "";
   const chosen = assignment?.candidates.find((c) => c.printer_id === chosenId);
@@ -248,7 +246,7 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
         if (partRequest.add && parts.length) {
           if (parts.length >= MAX_PARTS) setMessage({ kind: "error", text: `A plate holds at most ${MAX_PARTS} parts` });
           else { setSelectedUid(p.uid); await arrangeAll([...parts, p]); }
-        } else { supportTouched.current = false; setParts([p]); setSelectedUid(p.uid); setManualPrinter(""); setStep(1); }
+        } else { supportTouched.current = false; setParts([p]); setSelectedUid(p.uid); setManualPrinter(""); }
         setMessage({ kind: "ok", text: `${m.name} ${partRequest.add && parts.length ? "added to the plate" : "opened"}` });
       } catch (e) { setMessage({ kind: "error", text: (e as Error).message }); }
       onPartLoaded();
@@ -272,20 +270,57 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
         setParts(next); setSelectedUid(next[0]?.uid ?? null);
       } catch { setParts([]); }
       const missing = r.parts.length - usable.length;
-      setStep(usable.length && !missing ? 2 : 1);
       setMessage(missing ? { kind: "error", text: `${missing === r.parts.length ? "The file was" : `${missing} of the files were`} removed after not being used for a while. Upload ${missing === 1 ? "it" : "them"} again; the settings are kept.` }
         : { kind: "ok", text: `${r.job.name}: same settings loaded` });
       onReused();
     })();
   }, [reuseRequest, catalog]);   // eslint-disable-line react-hooks/exhaustive-deps   // eslint-disable-line react-hooks/exhaustive-deps
 
+  // one press: accept the rules if that is still to do, estimate (the slice just seen is reused), and join the pool
+  const [adding, setAdding] = useState(false);
+  const [groupId, setGroupId] = useState(user.main_group ?? user.groups?.[0]?.id ?? "");
+  const sent = (j: Job) => {               // a clean plate afterwards, so it cannot be sent twice by mistake
+    setModal(null); lastSlice.current = undefined; setParts([]); setSelectedUid(null); setOverhangs({});
+    saveDraft(user.id, { parts: [], filament, colour, preset, goal, settings });
+    onSubmitted(j.id);
+  };
+  const addToPool = async (accepted = false) => {
+    if (user.terms_needed && !accepted) { setModal("terms"); return; }
+    setModal(null); setAdding(true); setBusy(true); setMessage(null);
+    let id = "";
+    try {
+      let j = await api.draft({ ...plateSpec(parts), filament, preset, settings, goal });
+      id = j.id;
+      while (j.phase === "submitted" || j.phase === "previewing") { await new Promise((r) => setTimeout(r, 500)); j = await api.job(id); }
+      if (j.phase === "failed") throw new Error(j.error ?? "The part could not be sliced");
+      sent(await api.submit(id, { colour: colour ?? undefined, group_id: groupId || undefined }));
+    } catch (e) {
+      if (id) api.discard(id).catch(() => undefined);
+      setMessage({ kind: "error", text: (e as Error).message });
+    }
+    setAdding(false); setBusy(false);
+  };
+  // when it would be ready if it were added now
+  const [eta, setEta] = useState("");
+  const sliceId = job?.state === "done" ? job.id : null;
+  useEffect(() => {
+    setEta("");
+    if (!sliceId) return;
+    let live = true;
+    api.forecast(sliceId, { colour, group_id: groupId }).then((f) => { if (live) setEta(!f.feasible || !f.earliest_finish || f.in_service === false ? "not known yet"
+      : `about ${new Date(f.earliest_finish * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}${f.plate_check ? ", once a plate is emptied" : ""}`); }).catch(() => {});
+    return () => { live = false; };
+  }, [sliceId, groupId, colour]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  const lastSlice = useRef<string | undefined>(undefined);
   const slice = async () => {
     if (!model) return;
     const run = ++sliceRun.current;                       // a change to the plate while slicing makes this run out of date
     const current = () => run === sliceRun.current;
     setSlicing(true); setMessage(null); setSliceError("");
     try {
-      let j = await api.slice({ ...plateSpec(parts), filament, colour, preset, settings, goal, printer_id: manualPrinter || undefined });
+      let j = await api.slice({ ...plateSpec(parts), filament, colour, preset, settings, goal, printer_id: manualPrinter || undefined, replaces: lastSlice.current });
+      lastSlice.current = j.id;
       while (j.state === "slicing" && current()) {
         setJob(j);
         await new Promise((r) => setTimeout(r, 800));
@@ -318,7 +353,7 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
     setBusy(true);
     try {
       const r = await api.print(job.id, lapse);
-      setJob({ ...job, printed: true, queued: true });
+      setJob({ ...job, printed: true, queued: true }); lastSlice.current = undefined;
       setMessage({ kind: "ok", text: r.started ? `Printing on ${job.printer_name}` : `Uploaded '${r.file}' to ${job.printer_name}'s SD card but it has not reported starting. Start it from the printer's screen.` });
       refreshPrinters();
     } catch (e) { setMessage({ kind: "error", text: (e as Error).message }); }
@@ -358,13 +393,11 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
     return () => cancelAnimationFrame(raf);
   }, [playing]);
 
-  useEffect(() => { if (workflow === "guided" && step <= 2) setMode("prepare"); }, [step, workflow]);
-  useEffect(() => { if (!parts.length && restored.current) setStep(1); }, [parts.length]);   // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {                        // the review step slices by itself: seeing the result is the point of it
-    if (workflow !== "guided" || step !== 3 || !active || job || busy || sliceError || overlapPairs.length || !assignment?.chosen) return;
-    const t = setTimeout(slice, 300);      // lets a change to the plate settle first
+  useEffect(() => {                        // the simple view keeps the preview up to date by itself
+    if (!simple || !active || job || busy || sliceError || overlapPairs.length || !assignment?.chosen) return;
+    const t = setTimeout(slice, 700);      // lets a change to the plate settle first
     return () => clearTimeout(t);
-  }, [workflow, step, active, job, busy, sliceError, overlapPairs.length, assignment?.chosen, parts, filament, colour, preset, settings]);   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [simple, active, job, busy, sliceError, overlapPairs.length, assignment?.chosen, parts, filament, preset, settings]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   // keep the plate in this browser, so a refresh or a new sign-in does not lose it
   const restored = useRef(false);
@@ -379,20 +412,19 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
       if (d.filament !== filament) keepSettingsOnce.current = true;
       criticalTouched.current = true; supportTouched.current = true;
       setFilament(d.filament); setColour(d.colour); setPreset(d.preset); setGoal(d.goal); setSettings(d.settings);
-      setParts(still); setSelectedUid(still[0].uid); setStep(Math.min(d.step, 2));
+      setParts(still); setSelectedUid(still[0].uid);
     });
   }, [catalog]);   // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!restored.current) return;
-    const t = setTimeout(() => saveDraft(user.id, { parts, filament, colour, preset, goal, settings, step }), 400);
+    const t = setTimeout(() => saveDraft(user.id, { parts, filament, colour, preset, goal, settings }), 400);
     return () => clearTimeout(t);
-  }, [parts, filament, colour, preset, goal, settings, step, user.id]);
+  }, [parts, filament, colour, preset, goal, settings, user.id]);
 
   const onLayerCount = useCallback((n: number) => { setLayerCount(n); setLayerRange([0, Math.max(0, n - 1)]); }, []);
 
   if (!catalog) return <div className="loading">{message?.text ?? "Loading…"}</div>;
 
-  const dims = assignment?.dims ?? model?.dims;
   const ready = job?.state === "done";
 
   const modelBlock = (
@@ -512,94 +544,75 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
     </>
   );
 
-  const STEPS = ["Model", "Goal", "Review", "Submit"];
-  // the last step opens once the person has seen the sliced result, or when it cannot be shown (every printer that fits is out for now)
   const nobody = !!assignment && !assignment.chosen;
-  const canStep = (n: number) => n === 1 || (n < 4 && !!model) || (n === 4 && !!model && !overlapPairs.length && (ready || !!sliceError || nobody));
-  const guidedPanel = (
+  const canAdd = !!model && !busy && !!colour && !overlapPairs.length && (ready || !!sliceError || nobody);
+  const groups = user.groups ?? [];
+  // the one way to print: into the pool. Operators (and roles that allow it) can open the extra choices.
+  const addButton = <button className="btn primary" disabled={!canAdd} onClick={() => addToPool()}>{adding ? "Adding…" : "Add to pool"}</button>;
+  const addExtras = <>
+    {groups.length > 1 && <label className="field-row">This print is for
+      <select value={groupId} onChange={(e) => setGroupId(e.target.value)}>{groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label>}
+    {(user.can?.print_options || groups.some((g) => g.rights.includes("pick_printer"))) && <button className="link" disabled={!canAdd} onClick={() => setModal("submit")}>Add with options…</button>}
+  </>;
+  const warnings = (model?.checks ?? []).filter((c) => c.level === "warn" && !/overhang/i.test(c.text));     // supports have their own notice
+  const facts = ready && (
+    <dl className="review-facts">
+      <dt>Print time</dt><dd>{fmtTime(job!.stats?.time_s)}</dd>
+      <dt>Filament</dt><dd>{colour === "any" ? `${filament}, any colour` : `${colourName(colour ?? "any")} ${filament}`}{job!.stats?.filament_g != null ? ` · ${job!.stats.filament_g} g` : ""}</dd>
+      <dt>Ready</dt><dd>{eta || "…"}</dd>
+    </dl>
+  );
+  /** Everything a normal print needs, on one screen: what it is, what for, which colour, and the button. */
+  const simplePanel = !model ? (
     <>
-      {step === 1 && (
-        <>
-          <div className="step-head"><span className="lbl">Step 1 of 4</span><h2>Add your model</h2><p className="muted">STL, 3MF, OBJ or STEP. Add more parts to share one plate.</p></div>
-          {!parts.length && <button className="btn primary big" onClick={() => fileInput.current?.click()} disabled={busy}>{busy ? "Uploading…" : "Open a model"}</button>}
-          {modelBlock}
-        </>
+      <div className="step-head"><h2>Print a part</h2><p className="muted">Open a model from your CAD program. Then pick what it is for and a colour, and add it to the pool.</p></div>
+      <a className="btn self-start" href="#/parts">Use one from My parts</a>
+      <button className="link adv-link" onClick={() => setWorkflow("full")}>Advanced</button>
+    </>
+  ) : (
+    <>
+      <ul className="simple-parts" aria-label="Parts on the plate">
+        {parts.map((p) => (
+          <li key={p.uid} className={parts.length > 1 && p.uid === selectedPart?.uid ? "on" : ""}>
+            <button className="nm" aria-pressed={p.uid === selectedPart?.uid} onClick={() => setSelectedUid(p.uid)}><b>{p.model.name}</b><span>{p.model.dims.map((d) => Math.round(d * p.transform.scale)).join(" × ")} mm</span></button>
+            <button className="mini" disabled={busy || parts.length >= MAX_PARTS} aria-label={`One more ${p.model.name}`} title="Print one more of this" onClick={() => addCopies(p.uid, 1)}><Copy size={14} /></button>
+            <button className="mini" disabled={uploading} aria-label={`Remove ${p.model.name}`} title="Remove" onClick={() => removePart(p.uid)}><X size={14} /></button>
+          </li>
+        ))}
+        <li><button className="link" disabled={busy || parts.length >= MAX_PARTS} onClick={() => addInput.current?.click()}>Add another file</button></li>
+      </ul>
+      {overlapPairs.length > 0 && <p className="notice warning">Two parts touch each other. <button className="mini" disabled={busy} onClick={() => arrangeAll(parts)}>Arrange them</button></p>}
+      {warnings.map((c) => <p key={c.text} className="notice warning">{c.text}</p>)}
+      {goalsBlock}
+      {!goal && <p className="goal-note muted">Using your own advanced settings. Pick one above to go back to ours.</p>}
+      <section className="simple-pick" aria-label="Colour">
+        {(loaded ?? []).length > 1 && <div className="chips" role="radiogroup" aria-label="Material">
+          {(loaded ?? []).map((m) => <button key={m.material} role="radio" aria-checked={filament === m.material} className={"chip" + (filament === m.material ? " on" : "")} onClick={() => setFilament(m.material)}>{m.material}</button>)}
+        </div>}
+        {loaded === null && <p className="muted">Checking what is loaded in the printers…</p>}
+        {noFilament ? noFilamentNote : colourPicker}
+        {fleetNozzles.length > 1 && <div className="chips" role="radiogroup" aria-label="Nozzle size">
+          {fleetNozzles.map((n) => <button key={n} role="radio" aria-checked={nozzle === n} className={"chip" + (nozzle === n ? " on" : "")} onClick={() => changeNozzle(n)}>{n} mm nozzle</button>)}
+        </div>}
+      </section>
+      {(!!settings.enable_support || worstOverhang >= SUPPORT_AT) && (
+        <p className={"notice " + (settings.enable_support ? "info" : "warning")} role="status">
+          {settings.enable_support ? "Supports hold up the parts that hang in the air. You peel them off afterwards." : `About ${Math.round(worstOverhang)}% of this part hangs in the air, so without supports it will probably fail.`}
+          <button className="mini" onClick={() => { supportTouched.current = true; setAutoSupport(false); setSettings((st) => ({ ...st, enable_support: !st.enable_support })); }}>{settings.enable_support ? "Print without supports" : "Switch supports on"}</button></p>
       )}
-      {step === 2 && (
-        <>
-          <div className="step-head"><span className="lbl">Step 2 of 4</span><h2>What do you need?</h2><p className="muted">Pick a goal and material. We set layer height, walls and infill for you.</p></div>
-          {autoSupport && !!settings.enable_support && (
-            <p className="notice info" role="status">Supports are on, because about {Math.round(worstOverhang)}% of this part would hang in the air. You peel them off after printing.</p>
-          )}
-          {!settings.enable_support && worstOverhang >= SUPPORT_AT && (
-            <p className="notice warning" role="status">About {Math.round(worstOverhang)}% of this part hangs in the air and supports are off, so it will probably fail.
-              <button className="mini" onClick={() => setSettings((s) => ({ ...s, enable_support: true }))}>Switch supports on</button></p>
-          )}
-          {goalsBlock}
-          <section className="support-ctl" aria-label="Material and nozzle">
-            <div className="lbl">Material</div>
-            <div className="chips" role="radiogroup" aria-label="Material">
-              {(loaded ?? []).map((m) => (
-                <button key={m.material} role="radio" aria-checked={filament === m.material} className={"chip" + (filament === m.material ? " on" : "")} onClick={() => setFilament(m.material)}>{m.material}</button>
-              ))}
-            </div>
-            {loaded === null && <p className="muted">Checking what is loaded in the printers…</p>}
-            {noFilament && noFilamentNote}
-            {colours.length > 0 && <><div className="lbl">Colour</div>{colourPicker}
-              <p className="muted small-text">Only what is loaded in the printers right now. Need something else? Ask an operator to load it.</p></>}
-            {fleetNozzles.length > 1 && <><div className="lbl">Nozzle</div>
-            <div className="chips" role="radiogroup" aria-label="Nozzle size">
-              {fleetNozzles.map((n) => (
-                <button key={n} role="radio" aria-checked={nozzle === n} className={"chip" + (nozzle === n ? " on" : "")} onClick={() => changeNozzle(n)}>{n} mm</button>
-              ))}
-            </div>
-            <p className="muted">0.4 mm suits most parts. Smaller is finer and slower.</p></>}
-          </section>
-          <SupportControl settings={settings} onChange={(k, v) => { if (k === "support_critical_regions_only") criticalTouched.current = true; supportTouched.current = true; setAutoSupport(false); setSettings((st) => ({ ...st, [k]: v })); }} showOverhang={showOverhang}
-            onToggleOverhang={() => setShowOverhang(!showOverhang)} overhangPercent={overhangPercent} />
-          <button className="mini wide" onClick={() => setWorkflow("full")}>Open all settings</button>
-        </>
-      )}
-      {step === 3 && (
-        <>
-          <div className="step-head"><span className="lbl">Step 3 of 4</span><h2>Check the result</h2><p className="muted">This is how the printer will build it, layer by layer. Drag the slider beside the part to look inside.</p></div>
-          {slicing && <p className="muted" role="status">Working out the layers…</p>}
-          {sliceError && <><p className="form-error" role="alert">{sliceError}</p><button className="btn" onClick={slice}>Try again</button></>}
-          {nobody && !ready && <><p className="form-error">No printer can start this right now, so there is no preview. You can still send it: it waits until one can.</p>
-            <ul className="why bad">{[...new Set(assignment!.candidates.flatMap((c) => c.blockers))].slice(0, 4).map((b) => <li key={b}>{b}</li>)}</ul></>}
-          {job && ready && (
-            <dl className="review-facts">
-              <dt>Print time</dt><dd>{fmtTime(job.stats?.time_s)}</dd>
-              <dt>Filament</dt><dd>{filament}{job.stats?.filament_g != null ? ` · ${job.stats.filament_g} g` : ""}</dd>
-              <dt>Layers</dt><dd>{job.stats?.layers ?? "—"}</dd>
-            </dl>
-          )}
-          {!settings.enable_support && worstOverhang >= SUPPORT_AT && <p className="notice warning">Supports are off, but about {Math.round(worstOverhang)}% of this part hangs in the air. Go back one step to switch them on.</p>}
-          <button className="mini wide" onClick={() => setWorkflow("full")}>Open all settings</button>
-        </>
-      )}
-      {step === 4 && (
-        <>
-          <div className="step-head"><span className="lbl">Step 4 of 4</span><h2>Send it</h2><p className="muted">The pool picks the first free printer that fits. Nothing is queued until you press the button.</p></div>
-          <dl className="review-facts">
-            <dt>Part</dt><dd>{plateName}</dd>
-            <dt>Material</dt><dd>{colour === "any" ? `${filament}, any colour` : `${colour ? `${colourName(colour)} ` : ""}${filament}`}{fleetNozzles.length > 1 ? `, ${nozzle} mm nozzle` : ""}</dd>
-            {job && ready && <><dt>Print time</dt><dd>{fmtTime(job.stats?.time_s)}</dd></>}
-            <dt>Supports</dt><dd>{settings.enable_support ? "Yes" : "None"}</dd>
-            <dt>Goal</dt><dd>{goal ? catalog.goals.find((g) => g.id === goal)?.name : "Custom settings"}</dd>
-          </dl>
-          <button className="btn primary big" disabled={!model || busy || overlapPairs.length > 0 || !colour} onClick={() => setModal("submit")}>SUBMIT TO POOL</button>
-        </>
-      )}
-      <div className="step-nav">
-        <button className="btn" disabled={step === 1} onClick={() => setStep(step - 1)}>Back</button>
-        {step < 4 && <button className="btn primary" disabled={!canStep(step + 1)} onClick={() => setStep(step + 1)}>Continue</button>}
+      <div className="simple-end">
+        {sliceError ? <p className="form-error" role="alert">{sliceError} <button className="link" onClick={slice}>Try again</button></p>
+          : nobody && !ready ? <p className="notice warning">No printer can start this right now ({[...new Set(assignment!.candidates.flatMap((c) => c.blockers))].slice(0, 2).join("; ")}). You can still add it: it waits until one can.</p>
+          : facts || <p className="muted working" role="status">Working out the print time…</p>}
+        {addExtras}
+        <button className="link adv-link" onClick={() => setWorkflow("full")}>Advanced</button>
       </div>
+      <div className="step-nav">{addButton}</div>
     </>
   );
 
   return (
-    <div className="app" onDragOver={(e) => e.preventDefault()}
+    <div className={"app" + (simple ? " simple" : "")} onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) (parts.length ? addPart(f) : upload(f)); }}>
       <input ref={fileInput} type="file" hidden accept=".stl,.3mf,.obj,.step,.stp" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f); }} />
       <input ref={addInput} type="file" hidden accept=".stl,.3mf,.obj,.step,.stp" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) addPart(f); }} />
@@ -611,29 +624,17 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
       </header>
 
       <aside className="panel">
-        <div className="workflow-bar">
-          <div className="seg view-toggle" role="radiogroup" aria-label="Settings view">
-            <button role="radio" aria-checked={workflow === "guided"} className={workflow === "guided" ? "on" : ""} onClick={() => setWorkflow("guided")}>Guided steps</button>
-            <button role="radio" aria-checked={workflow === "full"} className={workflow === "full" ? "on" : ""} onClick={() => setWorkflow("full")}>All settings</button>
-          </div>
-          {workflow === "guided" && (
-            <div className="stepper" role="group" aria-label="Steps">
-              {STEPS.map((label, i) => (
-                <button key={label} className={"stp" + (step === i + 1 ? " on" : step > i + 1 ? " done" : "")} disabled={!canStep(i + 1)} aria-current={step === i + 1 ? "step" : undefined}
-                  onClick={() => setStep(i + 1)}><i>{step > i + 1 ? "✓" : i + 1}</i><span>{label}</span></button>
-              ))}
-            </div>
-          )}
-        </div>
-        {workflow === "full" ? (
+        {!simple ? (
           <>
+            <div className="adv-head"><h2>Advanced</h2><button className="mini" onClick={() => setWorkflow("guided")}>Simple view</button></div>
             {modelBlock}
             {printerCard}
             {filamentCard}
             {goalsBlock}
             {fullSettings}
+            {addExtras}
           </>
-        ) : guidedPanel}
+        ) : simplePanel}
       </aside>
 
       <main className="viewport">
@@ -645,10 +646,10 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
           moveMode={tool === "move" && mode === "prepare"}
           onMove={(uid, position) => setParts((ps) => ps.map((x) => (x.uid === uid ? { ...x, transform: { ...x.transform, position } } : x)))} />
 
-        <div className="mode-toggle">
+        {!simple && <div className="mode-toggle">
           <button className={mode === "prepare" ? "btn primary" : "btn"} onClick={() => setMode("prepare")}>PREPARE</button>
           <button className={mode === "preview" ? "btn primary" : "btn"} disabled={!gcode} onClick={() => setMode("preview")}>PREVIEW</button>
-        </div>
+        </div>}
 
         {!parts.length && (
           <div className="empty">
@@ -659,7 +660,20 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
           </div>
         )}
 
-        {model && mode === "prepare" && (
+        {model && simple && (
+          <div className="tools simple">
+            <button aria-expanded={tool === "rotate"} className={tool === "rotate" ? "on" : ""} onClick={() => setTool(tool === "rotate" ? null : "rotate")}><RotateCw size={18} /> Turn</button>
+            <button disabled={uploading} title="Turn the part so it needs the least support" onClick={() => orientTo("auto")}><Sparkles size={18} /> Best way up</button>
+            {tool === "rotate" && <div className="turns" role="group" aria-label="Turn the part">
+              {([["x", "Tip back"], ["y", "Tip sideways"], ["z", "Spin"]] as const).map(([ax, label]) => <button key={ax} className="btn" onClick={() => setTransform((t) => ({ ...t, rotation: quarterTurn(t.rotation, ax) }))}>{label}</button>)}
+            </div>}
+          </div>
+        )}
+        {model && simple && mode === "preview" && layerCount > 1 && (
+          <label className="look-inside">Look inside
+            <input type="range" min={1} max={layerCount} value={layerRange[1] + 1} onChange={(e) => setLayerRange([0, +e.target.value - 1])} /></label>
+        )}
+        {model && !simple && mode === "prepare" && (
           <div className="tools">
             <button title="Move" className={tool === "move" ? "on" : ""} onClick={() => setTool(tool === "move" ? null : "move")}><Move3d size={20} /></button>
             <button title="Rotate" className={tool === "rotate" ? "on" : ""} onClick={() => setTool(tool === "rotate" ? null : "rotate")}><RotateCw size={20} /></button>
@@ -712,7 +726,7 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
           </div>
         )}
 
-        {mode === "preview" && gcode && features.length > 0 && (
+        {!simple && mode === "preview" && gcode && features.length > 0 && (
           <div className="gcode-panel" role="group" aria-label="G-code view">
             <div className="playback">
               <button className="mini" aria-label={playing ? "Pause playback" : "Play the print"} title={playing ? "Pause" : "Play the print layer by layer"}
@@ -740,7 +754,7 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
           </div>
         )}
 
-        {mode === "preview" && layerCount > 1 && (
+        {!simple && mode === "preview" && layerCount > 1 && (
           <div className="layer-slider" title="Layer range">
             <Layers size={16} />
             <input type="range" className="v" min={0} max={layerCount - 1} value={layerRange[0]} aria-label="Bottom layer"
@@ -753,41 +767,23 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
 
         {message && <div className={"toast " + message.kind} role="status" onClick={() => setMessage(null)}>{message.text}</div>}
 
-        {model && (
-          <div className="info">
-            <button className="info-head" onClick={() => setInfoOpen(!infoOpen)}>
-              Print Info {infoOpen ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
-            </button>
-            {infoOpen && (
-              <dl>
-                <dt>Size</dt><dd>{dims ? dims.map((d) => d.toFixed(1)).join(" × ") + " mm" : "—"}</dd>
-                <dt>Printer</dt><dd>{job?.printer_name ?? chosenPrinter?.name ?? "—"}</dd>
-                <dt>Filament</dt><dd>{filament}{job?.stats?.filament_g != null ? ` · ${job.stats.filament_g} g` : ""}</dd>
-                <dt>Time</dt><dd>{fmtTime(job?.stats?.time_s)}</dd>
-                <dt>Layers</dt><dd>{job?.stats?.layers ?? "—"}</dd>
-              </dl>
-            )}
-          </div>
-        )}
-
-        <div className="bottombar">
-          <span className="filename">{plateName}</span>
+        {!simple && <div className="bottombar">
+          <span className="filename">{plateName}{ready && <small>{[job!.printer_name, fmtTime(job!.stats?.time_s), job!.stats?.filament_g != null && `${job!.stats.filament_g} g`, `${job!.stats?.layers ?? "?"} layers`].filter(Boolean).join(" · ")}</small>}</span>
           <a className={"btn" + (ready ? "" : " disabled")} href={ready ? gcodeUrl(job!.id) : undefined} aria-label="Download G-code" title="Download G-code"><Download size={16} /></a>
-          {workflow === "full" && <>
-            <button className="btn primary" disabled={!model || busy || overlapPairs.length > 0 || !assignment?.chosen && !manualPrinter} onClick={slice}>
+          <>
+            <button className="btn" disabled={!model || busy || overlapPairs.length > 0 || !assignment?.chosen && !manualPrinter} onClick={slice}>
               <Play size={14} /> {busy && job?.state === "slicing" ? "SLICING…" : "SLICE"}
             </button>
-            <button className="btn" disabled={!model || busy || overlapPairs.length > 0 || !colour} onClick={() => setModal("submit")} title="Let the system choose a printer and when">SUBMIT TO POOL</button>
+            {addButton}
             {user.can?.queue && <>{printers.some((p) => p.timelapse) && <label className="lapse-toggle" title="Record a timelapse of this print"><input type="checkbox" checked={lapse} onChange={(e) => setLapse(e.target.checked)} disabled={!ready || job?.printed} /> Timelapse</label>}
             <button className="btn go" disabled={!ready || busy || job?.printed} onClick={print} title="Operators: start it now on this printer, ahead of the pool">{job?.printed ? "SENT" : "PRINT NOW"}</button></>}
-          </>}
-        </div>
+          </>
+        </div>}
       </main>
 
       {modal === "submit" && model && <SubmitModal user={user} spec={{ ...plateSpec(parts), filament, preset, settings, goal, colour }} onClose={() => setModal(null)}
-        onDone={(j) => {
-          setModal(null); setParts([]); setSelectedUid(null); setOverhangs({}); saveDraft(user.id, { parts: [], filament, colour, preset, goal, settings, step: 1 });   // sent: a clean plate, so it cannot be sent twice by mistake
-          onSubmitted(j.id); }} />}
+        onDone={sent} />}
+      {modal === "terms" && <TermsDialog onAccepted={() => addToPool(true)} onClose={() => setModal(null)} />}
     </div>
   );
 }
