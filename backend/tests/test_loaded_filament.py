@@ -9,10 +9,10 @@ from test_pipeline import pooled_job
 RED, BLUE = "#d32f2f", "#1565c0"
 
 
-def _load(pid, *trays, spool=None, state="IDLE"):
+def _load(pid, *trays, spool=None, state="IDLE", spool_remain=-1):
     st = {"state": state, "ams": [{"slot": i, "type": t, "color": c, "remain": r} for i, (t, c, r) in enumerate(trays)]}
     if spool:
-        st["spool"] = {"slot": assign.EXTERNAL_SLOT, "type": spool[0], "color": spool[1], "remain": -1}
+        st["spool"] = {"slot": assign.EXTERNAL_SLOT, "type": spool[0], "color": spool[1], "remain": spool_remain}
     store.printers.update(pid, status=st)
 
 
@@ -27,6 +27,15 @@ def test_the_list_shows_what_in_service_printers_have_loaded(client, fleet):
         assert got == [{"material": "PLA", "colours": [{"colour": BLUE, "printers": ["mini"]}, {"colour": RED, "printers": ["p1s"]}]}]
     finally:
         upkeep.set_maintenance(fleet["h2d"], False, "", {"email": "t@x"})
+
+
+def test_an_external_spool_reporting_0_percent_still_counts_as_loaded(client, fleet):
+    """An A1 mini reports remain 0 for a full external spool it cannot measure; it must still be offered and matched."""
+    _load(fleet["mini"], spool=("PLA", BLUE), spool_remain=0)
+    st = store.printers.get(fleet["mini"])["status"]
+    assert assign.loaded_slot(st, "PLA", BLUE) == assign.EXTERNAL_SLOT
+    got = client.get("/api/filament/loaded").json()
+    assert {"colour": BLUE, "printers": ["mini"]} in next(m["colours"] for m in got if m["material"] == "PLA")
 
 
 def test_a_chosen_colour_goes_to_the_printer_that_has_it_and_its_tray(client, fleet):

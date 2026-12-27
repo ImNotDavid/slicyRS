@@ -152,10 +152,12 @@ EXTERNAL_SLOT = 254     # the external spool holder (same id as bambulan.EXTERNA
 
 
 def trays(status: dict[str, Any]) -> list[dict[str, Any]]:
-    """What a printer reports as loaded: its AMS trays, then its external spool. Empty trays and nearly empty spools are left
-    out; a spool without an RFID chip reports remain -1 (unknown), which counts as loaded."""
-    out = [*(status.get("ams") or []), *([status["spool"]] if isinstance(status.get("spool"), dict) else [])]
-    return [t for t in out if t.get("type") and not (0 <= (t.get("remain") if t.get("remain") is not None else 100) <= 5)]
+    """What a printer reports as loaded: its AMS trays, then its external spool. Empty trays and nearly empty AMS spools are
+    left out; an AMS spool without an RFID chip reports remain -1 (unknown), which counts as loaded. The external spool is
+    never left out for its remain: the printer cannot measure it and reports 0 for a full spool (seen on an A1 mini)."""
+    ams = [t for t in status.get("ams") or [] if not (0 <= (t.get("remain") if t.get("remain") is not None else 100) <= 5)]
+    spool = [status["spool"]] if isinstance(status.get("spool"), dict) else []
+    return [t for t in [*ams, *spool] if t.get("type")]
 
 
 def same_colour(a: str | None, b: str | None) -> bool:
