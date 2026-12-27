@@ -57,6 +57,9 @@ def take(printer_id: str, material: str, grams: float, job_id: str) -> dict[str,
 
 
 def after_print(job: dict[str, Any], printer_id: str, result: dict[str, Any]) -> None:
+    from . import features
+    if not features.on("filament_tracking"):
+        return
     grams = float((job.get("stats") or {}).get("filament_g") or 0)
     if result.get("outcome") == "failed":
         grams *= max(0.0, min(1.0, float(result.get("percent") or 0) / 100))     # only what was printed before it stopped

@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from .. import auth, pipelinecfg, retention, sessions, stats, store, taskqueue
+from .. import auth, features, pipelinecfg, retention, sessions, stats, store, taskqueue
 from ..auth import audit, require_admin
 from ..config import ALLOWED_EMAIL_DOMAINS
 
@@ -218,6 +218,23 @@ def fleet_dashboard(days: int = 7, admin: dict = Depends(require_admin)):
         raise HTTPException(400, "days must be 7 or 30")
     from .. import failures
     return {**dashboard.summary(days), "learning": failures.patterns()}
+
+
+class FeatureIn(BaseModel):
+    on: bool
+
+
+@router.get("/api/admin/features")
+def features_get(admin: dict = Depends(require_admin)):
+    return features.get()
+
+
+@router.put("/api/admin/features/{name}")
+def features_put(name: str, body: FeatureIn, admin: dict = Depends(require_admin)):
+    try:
+        return features.put(name, body.on, admin)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
 
 
 @router.get("/api/admin/pipeline")

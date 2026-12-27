@@ -7,7 +7,7 @@ import { Harry } from "./Brand";
 const when = (t: number | null) => (t ? new Date(t * 1000).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
 
 /** Approvals (3.3): prints in your groups that wait for an operator before reaching a printer. */
-export default function ApprovalsPage({ onOpenJob }: { onOpenJob: (id: string) => void }) {
+export default function ApprovalsPage({ onOpenJob, onDecided }: { onOpenJob: (id: string) => void; onDecided: () => void }) {
   const [cards, setCards] = useState<ApprovalCard[] | null>(null);
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
@@ -17,7 +17,7 @@ export default function ApprovalsPage({ onOpenJob }: { onOpenJob: (id: string) =
   useEffect(() => poll(load, 15000), [load]);
   const act = async (fn: () => Promise<unknown>, ok: string) => {
     setErr(""); setMsg("");
-    try { await fn(); setMsg(ok); setRejecting(null); setNote(""); load(); } catch (e) { setErr((e as Error).message); }
+    try { await fn(); setMsg(ok); setRejecting(null); setNote(""); load(); onDecided(); } catch (e) { setErr((e as Error).message); }
   };
   if (!cards) return err ? <p className="form-error">{err}</p> : <p className="muted">Loading…</p>;
   return (

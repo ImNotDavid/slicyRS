@@ -4,7 +4,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from .. import filament, permissions, store
+from .. import features, filament, permissions, store
 from ..auth import audit
 from .common import User
 
@@ -13,6 +13,8 @@ router = APIRouter()
 
 def _staff(user: dict[str, Any]) -> None:
     permissions.require(user, "filament.manage", message="Only operators and admins manage filament")
+    if not features.on("filament_tracking"):
+        raise HTTPException(409, "Filament tracking is switched off for this site")
 
 
 class SpoolIn(BaseModel):

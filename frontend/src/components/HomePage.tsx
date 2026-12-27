@@ -9,7 +9,7 @@ import { poll } from "../poll";
 const minutes = (s: number | null) => (s == null ? "—" : s < 600 ? "under 10 min" : s < 3600 ? `about ${Math.round(s / 600) * 10} min` : `about ${Math.round(s / 1800) / 2} h`);
 
 /** Home (2.18): where everyone lands. Members: their jobs, how busy the pool is, notices. Staff also: fleet numbers. */
-export default function HomePage({ user, go, onOpenJob }: { user: User; go: (page: "workspace" | "room" | "jobs" | "approvals") => void; onOpenJob: (id: string) => void }) {
+export default function HomePage({ user, go, onOpenJob }: { user: User; go: (page: "workspace" | "room" | "jobs", sub?: string) => void; onOpenJob: (id: string) => void }) {
   const [h, setH] = useState<HomeData | null>(null);
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
@@ -79,9 +79,9 @@ export default function HomePage({ user, go, onOpenJob }: { user: User; go: (pag
 
         {user.can?.approve && (
           <section className="job-card staff-card" aria-label="Waiting for your approval">
-            <div className="card-head"><h3>Approvals <span className="staff-tag">{approvals.length} waiting</span></h3><button className="chip" onClick={() => go("approvals")}>Open Approvals</button></div>
+            <div className="card-head"><h3>Approvals <span className="staff-tag">{approvals.length} waiting</span></h3><button className="chip" onClick={() => go("jobs", "approvals")}>Open</button></div>
             {approvals.slice(0, 5).map((a) => (
-              <button key={a.id} className="home-row collect" onClick={() => go("approvals")}><span className="tg tg-y">Approve?</span><b>{a.name}</b>
+              <button key={a.id} className="home-row collect" onClick={() => go("jobs", "approvals")}><span className="tg tg-y">Approve?</span><b>{a.name}</b>
                 <span className="muted">{a.owner} · {a.group} · {a.reasons.join(" and ")}</span></button>
             ))}
             {approvals.length > 5 && <p className="muted small-text">and {approvals.length - 5} more.</p>}

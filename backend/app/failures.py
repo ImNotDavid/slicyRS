@@ -67,7 +67,8 @@ def patterns(now: float | None = None) -> dict[str, Any]:
     now = now or time.time()
     since = now - WINDOW_DAYS * 86400
     printers = {p["id"]: p for p in store.printers.all()}
-    spools = store.spools.all()
+    from . import features
+    spools = store.spools.all() if features.on("filament_tracking") else []
     ended = [j for j in store.jobs.find(phase=["printed", "failed"]) if not j.get("batch_lead") and (j.get("result") or {}).get("outcome") in ("finished", "failed")
              and (j["result"].get("ended_at") or 0) >= since and not j["result"].get("stopped_by")
              and (j.get("cause") or {}).get("cause") != "on_purpose"]

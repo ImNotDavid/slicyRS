@@ -720,3 +720,38 @@ span.small { font-size: 12px; }
 .tools.simple { width: max-content; } .turns { flex-basis: auto; width: 100%; }
 .tools.simple { display: grid; grid-template-columns: auto auto; justify-content: start; } .turns { grid-column: 1 / -1; flex-wrap: wrap; }
 .tools > button.on:hover:not(:disabled) { background: var(--brand-primary); color: var(--brand-primary-contrast); }
+
+/* ---- jobs and manage ---- */
+.jobs-tabs { width: min(520px, 100%); margin-bottom: 16px; }
+.count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; margin-left: 8px; padding: 0 5px; box-sizing: border-box; background: var(--brand-yellow); color: #000; font: 600 12px/1 var(--font-mono); font-style: normal; }
+.nav .count { margin-left: auto; margin-right: 10px; } .compact .nav .count { position: absolute; margin: -18px 0 0 24px; }
+.manage { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 28px; align-items: start; }
+.manage-nav { display: flex; flex-direction: column; gap: 16px; position: sticky; top: 0; }
+.manage-nav h2 { margin: 0 0 4px; font-size: 12px; color: var(--text-muted); }
+.manage-title { margin: 0 0 14px; font-size: 20px; } .manage-pick { display: none; }
+.feature { display: flex; flex-wrap: wrap; gap: 20px; align-items: center; } .feature-text { flex: 1 1 320px; } .feature h3, .feature p { margin: 0 0 8px; }
+.switch { display: inline-flex; align-items: center; gap: 12px; min-height: 44px; padding: 0 16px 0 8px; border: 1px solid var(--text); background: var(--surface); color: var(--text); font: 600 14px var(--font-mono); cursor: pointer; }
+.switch i { position: relative; width: 46px; height: 26px; background: var(--text-muted); } .switch i::after { content: ""; position: absolute; left: 3px; top: 3px; width: 20px; height: 20px; background: #fff; transition: left 0.15s; }
+.switch.on i { background: var(--brand-primary); } .switch.on i::after { left: 23px; }
+@media (max-width: 900px) { .manage { grid-template-columns: minmax(0, 1fr); gap: 14px; } .manage-nav { display: none; } .manage-pick { display: block; width: 100%; padding: 0 12px; border: 1px solid var(--text); background: var(--surface); color: var(--text); font-size: 16px; }
+  .nav .count { position: absolute; margin: -26px 0 0 30px; } }
+
+/* ---- the simple workspace has no side bar: the model has the whole width and the choices float over it, as tall as they need ---- */
+.empty-more { display: flex; gap: 24px; justify-content: center; } .empty-more .link { color: #fff; }
+@media (min-width: 901px) {
+  .app.simple { --card-w: 392px; position: relative; grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "viewport"; }
+  .app.simple .panel { position: absolute; z-index: 4; left: 16px; top: 16px; width: var(--card-w); max-height: calc(100% - 32px); box-sizing: border-box; border: 1px solid var(--text-muted); }
+  .app.simple.has-model .viewport-canvas { left: calc(var(--card-w) + 16px); }      /* the bed is centred in what the card leaves free */
+  .app.simple.has-model .tools.simple { left: calc(var(--card-w) + 32px); max-width: calc(100% - var(--card-w) - 48px); }
+  .app.simple.has-model .look-inside { left: calc(50% + (var(--card-w) + 16px) / 2); width: min(420px, calc(100% - var(--card-w) - 64px)); }
+  .app.simple .simple-end { margin-top: 4px; }
+  .app.simple .toast { left: calc(var(--card-w) + 32px); right: 16px; top: 76px; }
+}
+.job-card.feature { flex-direction: row; }
+.empty-more .link { font-size: 14px; }
+@media (max-width: 900px) {
+  .app.simple:not(.has-model) .viewport { height: calc(100vh - 58px); }
+  .app.simple .empty p.muted { display: none; }                    /* nobody drops files on a phone */
+  .empty-more { padding: 12px 18px; background: #15171a; }
+}
+.job-card.feature { padding: 18px 16px; } .job-card.feature::before { display: none; } .feature p:last-child { margin-bottom: 0; }

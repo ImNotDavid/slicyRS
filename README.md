@@ -95,8 +95,8 @@ Besides slicing for a printer you pick (**SLICE**), a part can be **submitted to
 
 Every phase change is an event (`GET /api/jobs/{id}/events`, **History** in the Jobs list). **Bed state** (`occupied`, `clear`, `unknown`) is kept per
 printer: a running or finished print makes it `occupied`, a server restart makes it `unknown`, and the owner of the last print, an operator or an admin confirms it
-clear with one press (**Plate is empty**, on the Print room page or the job's page). Anyone who may use the printer can; if it was not their part, its owner is emailed. Operators are chosen by an admin (Admin > Users). Admin > Pipeline holds the margins and delays and shows statistics
-(usage per user and printer, estimate accuracy, queue wait, pickup times met). **Print room** shows every printer, whose print is on it (first name and initial, no file names) and what is next; operators also run the printers, the queue and the spools from it. An admin can make a secret link there for a screen on the wall: no account, look only.
+clear with one press (**Plate is empty**, on the Print room page or the job's page). Anyone who may use the printer can; if it was not their part, its owner is emailed. Operators are chosen by an admin (Manage > Accounts). Manage > Queue timing holds the margins and delays and shows statistics
+(usage per user and printer, estimate accuracy, queue wait, pickup times met). **Print room** shows every printer, whose print is on it (first name and initial, no file names) and what is next; operators also run the printers, the queue and the spools from it (spool tracking can be switched off under Manage > Features). An admin can make a secret link there for a screen on the wall: no account, look only.
 Members add prints to the pool with one button; pickup time, timelapse and shared plates need the role right "Extra options when submitting" (operators have it). **Print now** (starting a slice directly, ahead of the pool) needs the queue right (operators), a plate confirmed `clear`, and obeys the group's longest print.
 
 Slicing for the pool runs through a database task queue. By default the web process runs the workers itself (`SLICE_WORKERS`, default 2). For a separate worker,
@@ -106,19 +106,19 @@ object-storage backend is not (see `ROADMAP.md`).
 
 **For people and agents continuing development:** `HANDOFF.md` (current state), `ROADMAP.md` (what is next) and `docs/COORDINATION.md` (how to coordinate subagents and where to stop and ask).
 
-**Printer gateway.** If the server cannot reach the printers (for example it runs in the cloud), run a gateway on their network: create it under Admin > Gateways, then `CORE_URL=https://your.server GATEWAY_TOKEN=gw_… docker compose -f deploy/docker-compose.gateway.yml up -d --build` on any machine there, and set each printer's "Connected through" to it. The gateway connects out; nothing needs to be opened on either side.
+**Printer gateway.** If the server cannot reach the printers (for example it runs in the cloud), run a gateway on their network: create it under Manage > Gateways, then `CORE_URL=https://your.server GATEWAY_TOKEN=gw_… docker compose -f deploy/docker-compose.gateway.yml up -d --build` on any machine there, and set each printer's "Connected through" to it. The gateway connects out; nothing needs to be opened on either side.
 
 ## Cloud service: accounts, SSO, admin
 
 **Sign-in.** Two methods, usable together; both are invite-only (an admin adds a person's Imperial email in
-*Admin > Users*, and only then can they sign in):
+*Manage > Accounts*, and only then can they sign in):
 
 * **Emailed one-time code** (works without any approval from Imperial). The person enters their email, receives a
   6-digit code valid for 10 minutes, and types it in. Codes are single use, stored only as an HMAC hash, burned after
   5 wrong guesses, and rate limited per address and per IP. The response is identical for invited and uninvited
   addresses, so the form cannot be used to discover who has an account, and nothing is sent to uninvited addresses.
   Set `SMTP_HOST` (plus `SMTP_PORT`, `SMTP_SECURITY=starttls|ssl|none`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`);
-  *Admin > Users > Send myself a test email* checks the settings. Local testing: `EMAIL_CONSOLE=1` prints the code in
+  *Manage > Accounts > Send myself a test email* checks the settings. Local testing: `EMAIL_CONSOLE=1` prints the code in
   the server window instead of sending it (`run.ps1` does this automatically; refused on https).
 * **Imperial College SSO** (Microsoft Entra ID, OpenID Connect). Needs an app registration from Imperial ICT: see
   `deploy/ENTRA_SETUP.md`. Implemented and tested against a mock provider (`tests/test_sso_e2e.py`), not yet against the
@@ -128,7 +128,7 @@ Imperial identities have two forms (`name@imperial.ac.uk` email and a short `abc
 matches an invite. Addresses in `ADMIN_EMAILS` become admins on first sign-in (this is how the first admin is created),
 with either method. With SSO, tokens from other tenants are rejected when `OIDC_TENANT_ID` is set.
 
-**Build plate.** Each printer has a build plate setting (*Admin > Printers > Edit > Build plate*): Textured PEI Plate
+**Build plate.** Each printer has a build plate setting (*Manage > Printers > Edit > Build plate*): Textured PEI Plate
 (default), Cool Plate, Engineering Plate or High Temp Plate. It is applied to both the slice (`curr_bed_type`, so the
 G-code and temperatures match the plate) and the start command sent to the printer (`bed_type`), so they cannot disagree.
 Users do not choose it. Some filaments cannot print on some plates (for example ABS or PETG on a cool plate); the slicer

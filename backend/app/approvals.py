@@ -49,7 +49,7 @@ def request(job: dict[str, Any], why: list[str], user: dict[str, Any]) -> None:
     hours, grams = _estimate(job)
     notify.emit("approval_needed", f"Approval needed: {job['name']}",
                 f"{user.get('name') or user['email']} sent {job['name']} for {g.get('name')} ({hours:.1f} h, {grams:.0f} g of {job.get('filament')}). "
-                f"It needs approval because {' and '.join(why)}.", link="/#/approvals", staff=[u["id"] for u in approvers(gid)], skip=user["email"])
+                f"It needs approval because {' and '.join(why)}.", link="/#/jobs/approvals", staff=[u["id"] for u in approvers(gid)], skip=user["email"])
 
 
 def waiting_for(user: dict[str, Any]) -> list[dict[str, Any]]:

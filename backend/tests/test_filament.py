@@ -41,3 +41,26 @@ def test_a_failed_print_takes_only_what_it_printed_and_other_materials_are_untou
     assert store.spools.get(pla["id"])["remaining_g"] == 975 and store.spools.get(petg["id"])["remaining_g"] == 1000
     for s in (pla, petg):
         store.spools.delete(s["id"])
+
+
+def test_an_admin_switches_filament_tracking_off_and_on(client, fleet):
+    op = make_user(client, "fil.op@imperial.ac.uk")
+    store.users.update(op.get("/api/me").json()["id"], operator=True)
+    pid = fleet["mini"]
+    store.printers.update(pid, status={"state": "IDLE", "ams": [{"slot": 0, "type": "PLA", "color": "#111111", "remain": 80}]})
+    s = filament.add({"material": "PLA", "start_g": 1000, "printer_id": pid, "colour_hex": "#ffffff"}, {"email": "t@x"})
+    job = {"id": "ft1", "filament": "PLA", "stats": {"filament_g": 100}}
+    assert op.get("/api/me").json()["can"]["filament"] is True
+    assert op.put("/api/admin/features/filament_tracking", json={"on": False}).status_code == 403
+    assert client.put("/api/admin/features/nonsense", json={"on": False}).status_code == 404
+    try:
+        assert client.put("/api/admin/features/filament_tracking", json={"on": False}).json() == {"filament_tracking": False}
+        assert op.get("/api/me").json()["can"]["filament"] is False and op.get("/api/filament").status_code == 409
+        filament.after_print(job, pid, {"outcome": "finished"})
+        assert store.spools.get(s["id"])["remaining_g"] == 1000                     # kept as it was, and not counted down
+        assert any(m["material"] == "PLA" for m in op.get("/api/filament/loaded").json())   # what the printers hold is still offered
+    finally:
+        client.put("/api/admin/features/filament_tracking", json={"on": True})
+    filament.after_print(job, pid, {"outcome": "finished"})
+    assert store.spools.get(s["id"])["remaining_g"] == 900 and op.get("/api/filament").status_code == 200
+    store.spools.delete(s["id"])

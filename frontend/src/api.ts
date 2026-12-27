@@ -146,6 +146,7 @@ export type Forecast = { feasible: boolean; earliest_finish: number | null; jobs
 export type JobEvent = { id: string; kind: string; at: number; actor: string | null; data: Record<string, unknown> };
 export type PipelineSettings = { cooling_margin_min: number; operator_delay_min: number; ready_hold_min: number; estimate_buffer_pct: number; max_hold_h: number;
   batch_slack_min: number; plate_max_parts: number; plate_max_h: number };
+export type Features = { filament_tracking: boolean };
 export type Stats = {
   jobs: number; by_phase: Record<string, number>; events: number; tasks: Record<string, number>;
   by_user: Record<string, { jobs: number; finished: number; failed: number; print_s: number; filament_g: number }>;
@@ -292,6 +293,8 @@ export const api = {
   markReady: (id: string) => post(`/api/printers/${id}/ready`).then(j<Printer>),
   bedClear: (id: string, c: { seen_at?: number | null; ready?: boolean }) => post(`/api/printers/${id}/bed/clear`, c).then(j<Bed>),
   bedOccupied: (id: string) => post(`/api/printers/${id}/bed/occupied`).then(j<Bed>),
+  features: () => fetch("/api/admin/features").then(j<Features>),
+  setFeature: (name: keyof Features, on: boolean) => send("PUT", `/api/admin/features/${name}`, { on }).then(j<Features>),
   pipeline: () => fetch("/api/admin/pipeline").then(j<PipelineSettings>),
   savePipeline: (s: Partial<PipelineSettings>) => send("PUT", "/api/admin/pipeline", s).then(j<PipelineSettings>),
   stats: () => fetch("/api/admin/stats").then(j<Stats>),

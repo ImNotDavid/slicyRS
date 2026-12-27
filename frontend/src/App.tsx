@@ -563,13 +563,7 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
     </dl>
   );
   /** Everything a normal print needs, on one screen: what it is, what for, which colour, and the button. */
-  const simplePanel = !model ? (
-    <>
-      <div className="step-head"><h2>Print a part</h2><p className="muted">Open a model from your CAD program. Then pick what it is for and a colour, and add it to the pool.</p></div>
-      <a className="btn self-start" href="#/parts">Use one from My parts</a>
-      <button className="link adv-link" onClick={() => setWorkflow("full")}>Advanced</button>
-    </>
-  ) : (
+  const simplePanel = (
     <>
       <ul className="simple-parts" aria-label="Parts on the plate">
         {parts.map((p) => (
@@ -612,7 +606,7 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
   );
 
   return (
-    <div className={"app" + (simple ? " simple" : "")} onDragOver={(e) => e.preventDefault()}
+    <div className={"app" + (simple ? " simple" : "") + (model ? " has-model" : "")} onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) (parts.length ? addPart(f) : upload(f)); }}>
       <input ref={fileInput} type="file" hidden accept=".stl,.3mf,.obj,.step,.stp" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f); }} />
       <input ref={addInput} type="file" hidden accept=".stl,.3mf,.obj,.step,.stp" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) addPart(f); }} />
@@ -623,7 +617,7 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
         <span className="muted engine-note">{catalog.slicer_mode === "mock" ? "Mock slicer: perimeters only, not real G-code" : `${catalog.engine} engine`}</span>
       </header>
 
-      <aside className="panel">
+      {(!simple || model) && <aside className="panel">
         {!simple ? (
           <>
             <div className="adv-head"><h2>Advanced</h2><button className="mini" onClick={() => setWorkflow("guided")}>Simple view</button></div>
@@ -635,7 +629,7 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
             {addExtras}
           </>
         ) : simplePanel}
-      </aside>
+      </aside>}
 
       <main className="viewport">
         <Viewport parts={viewParts} selectedUid={selectedPart?.uid ?? null} onSelect={setSelectedUid} onOverlap={setOverlapPairs} bed={bed} gcode={gcode} mode={mode}
@@ -657,6 +651,7 @@ export default function App({ user, active, onSubmitted, reuseRequest, onReused,
               {busy ? "Uploading…" : "Open a model"}
             </button>
             <p className="muted">or drop an STL / 3MF / OBJ / STEP file anywhere</p>
+            {simple && <div className="empty-more"><a className="link" href="#/parts">Use one from My parts</a><button className="link" onClick={() => setWorkflow("full")}>Advanced</button></div>}
           </div>
         )}
 

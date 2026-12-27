@@ -1,25 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { Download, Trash2, X } from "lucide-react";
-import Frame from "./Frame";
-import { api, type Period, type QuotaCycle, type GroupDef, type RoleDef, type NotifyOverview, type AuditEntry, type Catalog, type Gateway, type PipelineSettings, type Printer, type PrinterInput, type ProbeResult, type Stats, type StorageInfo, type User } from "../api";
+import { api, type Period, type QuotaCycle, type GroupDef, type RoleDef, type NotifyOverview, type AuditEntry, type Catalog, type Gateway, type Features, type PipelineSettings, type Printer, type PrinterInput, type ProbeResult, type Stats, type StorageInfo, type User } from "../api";
 
-type Props = { catalog: Catalog; me: User; onClose?: () => void; onPrintersChanged: () => void; inline?: boolean };
-type Tab = "printers" | "gateways" | "notifications" | "users" | "roles" | "groups" | "rules" | "periods" | "storage" | "pipeline" | "audit";
-const TAB_LABEL: Partial<Record<Tab, string>> = { audit: "Audit log", rules: "Terms and safety", periods: "Quota period" };
+export type AdminTab = "printers" | "gateways" | "notifications" | "users" | "roles" | "groups" | "rules" | "periods" | "features" | "storage" | "pipeline" | "audit";
+type Props = { section: AdminTab; catalog: Catalog; me: User; onPrintersChanged: () => void; onUserChanged: () => void };
 const STATES = ["IDLE", "RUNNING", "PAUSE", "FAILED", "OFFLINE"];
 const when = (t: number | null) => (t ? new Date(t * 1000).toLocaleString() : "never");
 
-export default function AdminModal({ catalog, me, onClose, onPrintersChanged, inline }: Props) {
-  const [tab, setTab] = useState<Tab>("printers");
-  const tabs = (
-    <div className="tabs inline" role="tablist">
-      {(["printers", "gateways", "notifications", "users", "roles", "groups", "rules", "periods", "storage", "pipeline", "audit"] as Tab[]).map((t) => (
-        <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{TAB_LABEL[t] ?? t[0].toUpperCase() + t.slice(1)}</button>
-      ))}
-    </div>
-  );
+/** One admin section; ManagePage has the list of them. */
+export default function AdminSection({ section: tab, catalog, me, onPrintersChanged, onUserChanged }: Props) {
   return (
-    <Frame title="Admin" inline={inline} onClose={onClose} wide header={tabs}>
+    <div className="page-stack">
       {tab === "printers" && <PrintersTab catalog={catalog} onChanged={onPrintersChanged} />}
       {tab === "gateways" && <GatewaysTab />}
       {tab === "notifications" && <NotificationsTab />}
@@ -30,8 +21,30 @@ export default function AdminModal({ catalog, me, onClose, onPrintersChanged, in
       {tab === "periods" && <PeriodsTab />}
       {tab === "storage" && <StorageTab />}
       {tab === "pipeline" && <PipelineTab />}
+      {tab === "features" && <FeaturesTab onChanged={onUserChanged} />}
       {tab === "audit" && <AuditTab />}
-    </Frame>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ features
+
+function FeaturesTab({ onChanged }: { onChanged: () => void }) {
+  const [f, setF] = useState<Features | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => { api.features().then(setF).catch((e) => setErr(e.message)); }, []);
+  const set = async (on: boolean) => { setErr(""); try { setF(await api.setFeature("filament_tracking", on)); onChanged(); } catch (e) { setErr((e as Error).message); } };
+  if (!f) return err ? <p className="form-error">{err}</p> : <p className="muted">Loading…</p>;
+  const on = f.filament_tracking;
+  return (
+    <section className="job-card feature" aria-label="Filament tracking">
+      <div className="feature-text"><h3>Filament tracking</h3>
+        <p className="muted">{on ? "Operators keep a list of spools in the Print room, and each print takes its grams off the spool loaded on that printer."
+          : "The spool list is hidden and no weights change. Your spools are kept. Prints made while this is off are not counted, so check the weights if you switch it back on."}</p>
+        <p className="muted small-text">Choosing a loaded colour, allowances and the cost report work either way.</p></div>
+      <button role="switch" aria-checked={on} aria-label="Filament tracking" className={"switch" + (on ? " on" : "")} onClick={() => set(!on)}><i aria-hidden="true" />{on ? "On" : "Off"}</button>
+      {err && <p className="form-error" role="alert">{err}</p>}
+    </section>
   );
 }
 

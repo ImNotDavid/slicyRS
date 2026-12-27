@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from .. import auth, groups as G, permissions, store
+from .. import auth, features, groups as G, permissions, store
 from ..auth import audit, require_admin
 from ..config import ALLOWED_EMAIL_DOMAINS
 from .common import User
@@ -18,7 +18,7 @@ def me_extra(user: dict[str, Any]) -> dict[str, Any]:
     """What the web app needs to know about the person's groups and staff rights (menus, Submit dialog)."""
     from .. import terms
     return {"groups": G.describe(user), "main_group": G.main_group(user), "terms_needed": terms.needed(user),
-            "can": {"all_jobs": G.any_right(user, "see_all"), "queue": G.any_right(user, "queue"), "filament": G.any_right(user, "filament"), "print_options": G.any_right(user, "print_options"),
+            "can": {"all_jobs": G.any_right(user, "see_all"), "queue": G.any_right(user, "queue"), "filament": G.any_right(user, "filament") and features.on("filament_tracking"), "print_options": G.any_right(user, "print_options"),
                     "fleet": G.is_staff(user), "approve": G.any_right(user, "approve"), "manage_groups": sorted(G.groups_with(user, "members")), "admin": G.is_admin(user)}}
 
 
